@@ -879,3 +879,67 @@ describe('WakeSlots (동시 깨우기 상한)', () => {
     expect(slots.queued).toBe(0);
   });
 });
+
+describe('동시 깨우기 상한 (pane 두 개, 상한 1)', () => {
+  it('두 번째 pane 은 첫 번째가 준비될 때까지 resume 을 치지 않고, 그 뒤 정상으로 깨어난다', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ttym-wake2-'));
+    const mk = (id: number, shell: number) => { const s = new FakeSession(id); s.childPid = shell; return s; };
+    const s1 = mk(1, 100), s2 = mk(2, 200);
+    const sessions = new Map<number, FakeSession>([[1, s1], [2, s2]]);
+    const alive = new Map<number, boolean>([[1, true], [2, true]]);
+    const woken = new Map<number, boolean>([[1, false], [2, false]]);
+    const metas = new Map<number, Record<string, unknown>>([[1, { claudeLastSessionId: 'a' }], [2, { claudeLastSessionId: 'b' }]]);
+    const proc = (id: number): ProcInfo => {
+      const shell = sessions.get(id)!.childPid;
+      return { pid: shell + (woken.get(id) ? 2 : 1), ppid: shell, rss: 300 * 1048576, command: '/x/claude --dangerously-skip-permissions' };
+    };
+    const logs: string[] = [];
+    const sleeper = new AgentSleeper({
+      sessions: {
+        get: (id) => sessions.get(id) as unknown as Session | undefined,
+        ids: () => [1, 2],
+        getMeta: async (id) => metas.get(id) ?? {},
+        setMeta: async (id, patch) => { metas.set(id, { ...(metas.get(id) ?? {}), ...patch }); },
+      },
+      hasPendingInteraction: () => false,
+      listProcesses: async () => [1, 2].filter((id) => alive.get(id)).map(proc),
+      agentStatus: async () => null,
+      kill: () => {},
+      onState: () => {},
+      resnapshot: () => {},
+      port: 7692,
+      runtimeDir: dir,
+      log: (m) => logs.push(m),
+      timeScale: 0.01,
+      wakeConcurrency: 1,
+    });
+    sleeper.configure({});
+    try {
+      for (const [id, s] of sessions) {
+        const orig = s.writeRaw.bind(s); let presses = 0;
+        s.writeRaw = (d) => { orig(d); if (d.toString('latin1') === '\x03' && ++presses === 2) alive.set(id, false); };
+        expect(await sleeper.sleep(id, 'manual')).toEqual({ ok: true });
+        s.raw = []; woken.set(id, true);
+      }
+      s1.write(Buffer.from('one'));
+      s2.write(Buffer.from('two'));
+      await tick(10);
+      const resumed = (s: FakeSession) => s.raw.some((r) => r.includes('ttym agent resume'));
+      expect(resumed(s1)).toBe(true);
+      expect(resumed(s2)).toBe(false);                       // 줄 서 있다
+      expect(metas.get(2)!.agentSleep).toMatchObject({ state: 'waking' });
+      expect(logs.some((m) => /session=2 waiting for a slot/.test(m))).toBe(true);
+      alive.set(1, true); sleeper.noteAgentStart(1); s1.output();
+      await tick(80);
+      expect(metas.get(1)!.agentSleep).toBeNull();
+      expect(s1.writes).toEqual(['one']);
+      expect(resumed(s2)).toBe(true);                        // 앞의 것이 준비되자 시작
+      alive.set(2, true); sleeper.noteAgentStart(2); s2.output();
+      await tick(80);
+      expect(metas.get(2)!.agentSleep).toBeNull();           // 기다린 만큼 실패로 치지 않는다
+      expect(s2.writes).toEqual(['two']);
+    } finally {
+      sleeper.stop(); rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

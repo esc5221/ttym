@@ -715,6 +715,7 @@ export class AgentSleeper {
     let ready: { ok: true } | { ok: false; error: string };
     try {
       if (!this.live.get(id) || session.isDead) return { ok: true }; // removed while it waited
+      l.wakeStartedAt = this.now(); // 'ready in Ns' 는 줄 선 시간을 빼고 잰다
       session.writeRaw(Buffer.from([0x15]));
       await this.delay(100);
       // Run stored args through resumeArgsFrom again: a pane that went to sleep before it rejoined split values and
