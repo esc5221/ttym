@@ -180,6 +180,8 @@ ttym canvas --off         # 터미널로. 파일은 남는다
 - 대화창: `<ttym-chat>` 자리에 웹 앱이 겹쳐 그린다(web/src/viewer/canvas/CanvasView.tsx — reader 블록 + WebComposer, 페이지 스크롤을 따라감).
   없으면 오른쪽 칸. 색·글꼴은 그 자리의 페이지 것을 따른다(런타임 `lookOf`, `theme`·`font-size`·`accent` 속성이 우선).
   사람은 머리줄에서 위치(자리·오른쪽·아래·창)·접기(입력칸만)·숨기기, 경계선 끌기(두 번 누르면 원래 크기). canvas마다 localStorage.
+  페이지는 그에 맞춰 다시 배치된다: 웹이 `ttym:chat {placed, w, h}`를 보내고 런타임이 <ttym-chat> 크기와 `--ttym-chat-w/-h`를
+  바꾼다(다른 곳으로 옮기면 0px + <ttym-chat> 숨김). 페이지가 칸 크기를 이 변수로 잡아야 한다(시작 템플릿은 그렇게 돼 있다).
   대화 속 canvas .html 링크·경로는 그 블록 뒤에 카드로 펼친다(index.html 제외). 카드는 접기 ▾ · 크게 ⤢(Esc) · ↗.
 - 첫 페이지(`STARTER_INDEX`)는 보드 템플릿: 지금 상태 · 정할 것(버튼) · 의견 폼 · 기록 + 대화창. 에이전트가 고쳐 쓴다.
 - 페이지 → 입력칸 초안(보내지 않음): `data-ttym-send` · `form[data-ttym-form]` · 글 선택 후 "입력칸에 인용"(`[file#id] "…"`) · `window.ttym.send`.

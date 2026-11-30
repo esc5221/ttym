@@ -63,17 +63,17 @@ type Rect = { x: number; y: number; w: number; h: number };
 type Edge = 'left' | 'top' | 'corner';
 
 /** Where the panel goes in a root of `W`×`H`, and which edge resizes it; `inset` is what the page frame gives up. */
-function layout(panel: Panel, slot: ChatSlot | null, W: number, H: number): { mode: Mode; rect: Rect; edge: Edge; inset: { right?: number; bottom?: number } } {
+function layout(panel: Panel, slot: ChatSlot | null, W: number, H: number): { mode: Mode; rect: Rect; edge: Edge; inset: { right?: number; bottom?: number }; sideways?: boolean } {
   let mode: Mode = panel.mode ?? (slot ? 'page' : 'right');
   if (mode === 'page' && !slot) mode = 'right';
   if (mode === 'page' && slot) {
     const sideways = slot.x > W * 0.3 || slot.h >= slot.w;
     if (sideways) {
       const w = clamp(panel.pageW ?? slot.w, 260, Math.max(260, W - 60));
-      return { mode, rect: { x: slot.x + slot.w - w, y: slot.y, w, h: slot.h }, edge: 'left', inset: {} };
+      return { mode, rect: { x: slot.x + slot.w - w, y: slot.y, w, h: slot.h }, edge: 'left', inset: {}, sideways: true };
     }
     const h = clamp(panel.pageH ?? slot.h, 160, Math.max(160, H - 40));
-    return { mode, rect: { x: slot.x, y: slot.y + slot.h - h, w: slot.w, h }, edge: 'top', inset: {} };
+    return { mode, rect: { x: slot.x, y: slot.y + slot.h - h, w: slot.w, h }, edge: 'top', inset: {}, sideways: false };
   }
   if (mode === 'bottom') {
     const h = clamp(panel.h ?? H * 0.45, 160, Math.max(160, H - 80));
@@ -143,6 +143,7 @@ export function CanvasView({ sid, item }: { sid: number; item: ViewItem }) {
   const [panel, setPanel] = usePanel(item);
   const [size, setSize] = useState({ W: 0, H: 0 });
   const [big, setBig] = useState<string | null>(null);
+  const [pageHello, setPageHello] = useState(0);
   const [latest, setLatest] = useState<string | null>(null);
   const [seenLatest, setSeenLatest] = useState<string | null>(null);
 
@@ -166,7 +167,15 @@ export function CanvasView({ sid, item }: { sid: number; item: ViewItem }) {
     const el = box.current;
     if (!el) return;
     return bridgeFrames(el, sid, item, {
-      onSlots: (frame, slots) => { if (frame === page.current) setSlot(slots[0] ?? null); },
+      // While the chat is elsewhere the page hides its <ttym-chat> (0×0): the last real box stays, for its look and
+      // for where a folded panel sits.
+      onSlots: (frame, slots) => {
+        if (frame !== page.current) return;
+        const s0 = slots[0] ?? null;
+        if (s0 && (s0.w < 2 || s0.h < 2)) { setSlot((cur) => (cur ? { ...cur, look: s0.look ?? cur.look } : cur)); return; }
+        setSlot(s0);
+      },
+      onHello: (frame) => { if (frame === page.current) setPageHello((n) => n + 1); },
       onSize: (frame, h) => { if (frame !== page.current && !frame.closest('.cv-big')) frame.style.height = `${Math.max(80, Math.min(h, 720))}px`; },
     });
   }, [sid, item.id, item.canvas]);
@@ -236,6 +245,15 @@ export function CanvasView({ sid, item }: { sid: number; item: ViewItem }) {
 
   const hidden = panel.hidden === true;
   const collapsed = panel.collapsed === true;
+  // The page lays itself out around the conversation: in its <ttym-chat> at the dragged size, or without it.
+  const placed = geo?.mode === 'page' && !hidden && !collapsed;
+  const chatW = placed && geo?.sideways ? panel.pageW : undefined;
+  const chatH = placed && geo?.sideways === false ? panel.pageH : undefined;
+  useEffect(() => {
+    const w = page.current?.contentWindow;
+    if (!w || slot === undefined) return;
+    try { w.postMessage({ type: 'ttym:chat', placed, w: chatW, h: chatH }, '*'); } catch {}
+  }, [placed, chatW, chatH, pageHello, slot === undefined]);
   const unread = (hidden || collapsed) && latest !== null && latest !== seenLatest;
   useEffect(() => { if (!hidden && !collapsed) setSeenLatest(latest); }, [hidden, collapsed, latest]);
   const look = useMemo(() => lookStyle(slot?.look), [JSON.stringify(slot?.look ?? null)]);

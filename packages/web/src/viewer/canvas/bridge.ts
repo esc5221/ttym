@@ -17,6 +17,8 @@ export interface ChatSlot { x: number; y: number; w: number; h: number; look?: C
 export interface BridgeHandlers {
   /** <ttym-chat> boxes of the page frame, in that frame's viewport. */
   onSlots?: (frame: HTMLIFrameElement, slots: ChatSlot[]) => void;
+  /** A frame's page (re)loaded and said hello. */
+  onHello?: (frame: HTMLIFrameElement) => void;
   /** The document height of a frame (cards size to it). */
   onSize?: (frame: HTMLIFrameElement, h: number) => void;
 }
@@ -36,6 +38,7 @@ export function bridgeFrames(box: HTMLElement, sid: number, item: ViewItem | nul
     const reply = (msg: unknown) => { try { src.postMessage(msg, '*'); } catch {} };
     switch (m.type) {
       case 'ttym:hello': {
+        handlers.onHello?.(frame);
         if (!item?.canvas) { reply({ type: 'ttym:here', state: null }); break; }
         const get = (f: string) => fetch(`${API_BASE}/api/sessions/${sid}/canvas/state?file=${encodeURIComponent(f)}`)
           .then((r) => (r.ok ? r.json() : null)).catch(() => null);

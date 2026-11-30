@@ -68,6 +68,7 @@ export const STARTER_INDEX = `<!doctype html>
   - 정할 것: 항목마다 id, 버튼 묶음 하나. data-ttym-send = 입력칸에 초안(눌린 것 ✓ 표시·저장),
     data-ttym-submit = 바로 보냄. 고른 것은 .ttym-state/index.html#picks.json
   - <ttym-chat>: 대화창 자리. theme / font-size / accent 속성으로 모양을 정할 수 있다(없으면 이 페이지 색을 따른다)
+    칸 크기는 var(--ttym-chat-w) / var(--ttym-chat-h)로 — 사람이 대화창을 끌면 이 페이지가 그 폭으로 다시 배치된다
   - 자세한 건 ttym guide canvas
 -->
 <style>
@@ -78,8 +79,9 @@ export const STARTER_INDEX = `<!doctype html>
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--tx);
     font: 14px/1.6 -apple-system, "Apple SD Gothic Neo", "Pretendard", system-ui, sans-serif; }
-  .wrap { display: grid; height: 100%; grid-template-rows: minmax(0, 1fr) minmax(320px, 58%); }
-  @media (min-width: 980px) { .wrap { grid-template-rows: none; grid-template-columns: minmax(0, 1fr) minmax(380px, 40%); } }
+  /* The chat column follows the person's drag through --ttym-chat-w / -h (0 when the chat is moved elsewhere). */
+  .wrap { display: grid; height: 100%; grid-template-rows: minmax(0, 1fr) var(--ttym-chat-h, minmax(320px, 58%)); }
+  @media (min-width: 980px) { .wrap { grid-template-rows: none; grid-template-columns: minmax(0, 1fr) var(--ttym-chat-w, minmax(380px, 40%)); } }
   main { overflow: auto; padding: 22px 22px 40px; }
   ttym-chat { border-top: 1px solid var(--line); }
   @media (min-width: 980px) { ttym-chat { border-top: 0; border-left: 1px solid var(--line); } }
@@ -162,6 +164,9 @@ export const STARTER_INDEX = `<!doctype html>
  *                ttym:picks {picks}            which [data-ttym-send] is picked per group → <file>#picks.json
  *                ttym:undraft {text}           take a text back out of the draft (a pick undone or swapped)
  *                ttym:submit {text}            send it now ([data-ttym-submit], ttym.submit) — not a draft
+ *   app → page   ttym:here {state, picks, scrollY}   answer to hello
+ *                ttym:chat {placed, w?, h?}    where the conversation is: in <ttym-chat> at that size (the page's
+ *                                              --ttym-chat-w / --ttym-chat-h follow), or elsewhere (the element hides)
  *
  * What the page gets: `<ttym-chat>` holds its box; `[data-ttym-send]` puts its value (or its text) into the
  * input; `form[data-ttym-form]` puts its fields; selecting text offers to quote it with where it came from;
@@ -263,8 +268,31 @@ export const CANVAS_RUNTIME = `(() => {
   if (document.readyState === 'loading') addEventListener('DOMContentLoaded', start); else start();
   addEventListener('load', soon);
 
+  // Where the person has the conversation: in this page's <ttym-chat> (placed, maybe at a width/height they dragged
+  // it to), or elsewhere (moved, folded, hidden), when the element gives its room back to the page. A page sizes its
+  // chat column with var(--ttym-chat-w, …) / var(--ttym-chat-h, …) to follow a drag.
+  let chat = { placed: true };
+  const applyChat = () => {
+    const root = document.documentElement;
+    const px = (v) => (typeof v === 'number' && v > 0 ? Math.round(v) + 'px' : '');
+    for (const el of Array.from(document.querySelectorAll('ttym-chat'))) {
+      if (chat.placed === false) { el.style.setProperty('display', 'none', 'important'); continue; }
+      el.style.removeProperty('display');
+      const w = px(chat.w), h = px(chat.h);
+      el.style.width = w; el.style.flexBasis = w || h; el.style.maxWidth = w ? 'none' : ''; el.style.minWidth = w ? '0' : '';
+      el.style.height = h; el.style.maxHeight = h ? 'none' : ''; el.style.minHeight = h ? '0' : '';
+    }
+    if (chat.placed === false) { root.style.setProperty('--ttym-chat-w', '0px'); root.style.setProperty('--ttym-chat-h', '0px'); }
+    else {
+      if (px(chat.w)) root.style.setProperty('--ttym-chat-w', px(chat.w)); else root.style.removeProperty('--ttym-chat-w');
+      if (px(chat.h)) root.style.setProperty('--ttym-chat-h', px(chat.h)); else root.style.removeProperty('--ttym-chat-h');
+    }
+    soon();
+  };
+
   addEventListener('message', (e) => {
     const m = e.data || {};
+    if (m.type === 'ttym:chat') { chat = m; applyChat(); return; }
     if (m.type !== 'ttym:here') return;
     api.state = m.state === undefined ? null : m.state;
     picks = m.picks && typeof m.picks === 'object' ? m.picks : {};

@@ -116,8 +116,14 @@ It takes the page's colours and font at that spot. To set them yourself:
   <ttym-chat theme="light" font-size="13" accent="#2f5fd0"></ttym-chat>
 
 The person can move it (page place / right / bottom / floating), drag its edge, fold it to
-its input, or hide it; that is kept per canvas in their browser. Design the page so it still
-reads with the chat folded.
+its input, or hide it; that is kept per canvas in their browser. Size the chat's column from
+the variables the runtime sets, so the page lays itself out again when they do:
+
+  grid-template-columns: minmax(0, 1fr) var(--ttym-chat-w, minmax(380px, 40%));
+  (stacked: grid-template-rows: minmax(0, 1fr) var(--ttym-chat-h, minmax(320px, 58%)))
+
+--ttym-chat-w / -h is the width or height they dragged it to, and 0px while the chat is
+somewhere else (moved, folded, hidden — <ttym-chat> is hidden then). The starting page does this.
 
 ## Cards in the conversation
 
