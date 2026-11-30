@@ -22,7 +22,8 @@ import { getHomeDir, drainSyncStats, type Session } from './session.js';
 import { readMapPrompt, writeMapPrompt } from './map-prompt.js';
 import { ViewerStore } from './viewer/store.js';
 import { ViewerService } from './viewer/service.js';
-import { handleViewerApi, handleViewContent } from './viewer/http.js';
+import { handleViewerApi, handleViewContent, handleCanvasApi } from './viewer/http.js';
+import { CanvasWatcher } from './viewer/canvas.js';
 import { typeAndSubmit } from './submit.js';
 import { claudeCwd, composerCatalog, composerFiles } from './composer.js';
 import { MemoryPressure, throttleEvery } from './pressure.js';
@@ -353,12 +354,14 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
     req.on('end', () => resolve(body));
   });
 
-  // /api/sessions/:id/views — viewer tabs (`ttym open`). Lives in viewer/http.ts.
-  if (viewer && handleViewerApi(req, path, {
+  // /api/sessions/:id/views — viewer tabs (`ttym open`); /canvas — `ttym canvas`. Both live in viewer/http.ts.
+  const viewerDeps = viewer ? {
     store: viewer.store, service: viewer.service,
-    sessionExists: (id) => !!manager.get(id), json, readBody, log,
-    sessionCwd: async (id) => { const meta = await manager.getMeta(id); return typeof meta.cwd === 'string' ? meta.cwd : undefined; },
-  })) return true;
+    sessionExists: (id: number) => !!manager.get(id), json, readBody, log,
+    sessionCwd: async (id: number) => { const meta = await manager.getMeta(id); return typeof meta.cwd === 'string' ? meta.cwd : undefined; },
+  } : null;
+  if (viewerDeps && handleViewerApi(req, path, viewerDeps)) return true;
+  if (viewerDeps && handleCanvasApi(req, path, url.searchParams, viewerDeps)) return true;
 
   // POST /api/upload?name=<filename> — the web half of file drag-and-drop.
   // A browser cannot learn a dropped file's real path (by design), so the
@@ -1598,6 +1601,20 @@ export async function createServer(port: number): Promise<TtymServer> {
     viewerStore.get(id) !== null ||
     workspaceStore.list().some((ws) => ws.members.some((m) => m.sessionId === id)));
   const viewer = { store: viewerStore, service: viewerService };
+  // Canvas directories are watched while their tab exists; a change names the files on the tab (one push).
+  const canvasWatcher = new CanvasWatcher((key, files) => {
+    const [sid, itemId] = key.split(':');
+    viewerService.noteCanvasChange(Number(sid), itemId!, files);
+  });
+  const reconcileCanvases = () => {
+    const wanted = new Map<string, string>();
+    for (const sid of viewerStore.sessionIds()) {
+      for (const item of viewerStore.get(sid)?.items ?? []) if (item.canvas && item.root) wanted.set(`${sid}:${item.id}`, item.root);
+    }
+    canvasWatcher.reconcile(wanted);
+  };
+  viewerStore.onChange(() => reconcileCanvases());
+  reconcileCanvases();
   const markCleanExit = () => {
     try {
       const p = resolve(getHomeDir(), 'boot.json');

@@ -16,6 +16,7 @@ import type { ViewPresentation } from '@ttym/protocol';
 import { toPublicState, type ViewerStore } from './store.js';
 import type { ViewerService } from './service.js';
 import { serveContent, PREFLIGHT_HEADERS } from './content.js';
+import { readState, writeState, STATE_MAX_BYTES } from './canvas.js';
 
 const BODY_MAX_BYTES = 64 * 1024;
 
@@ -100,5 +101,74 @@ export function handleViewContent(req: IncomingMessage, res: ServerResponse, pat
     if (!res.headersSent) res.writeHead(500);
     res.end();
   });
+  return true;
+}
+
+/**
+ * Canvas surface (`ttym canvas`):
+ *
+ *   POST   /api/sessions/:sid/canvas         {dir}  this directory becomes the canvas (made if missing)
+ *   DELETE /api/sessions/:sid/canvas                the canvas tab closes; the files stay
+ *   GET    /api/sessions/:sid/canvas/state?file=    what a page saved with ttym.save()
+ *   POST   /api/sessions/:sid/canvas/state   {file, state}
+ */
+export function handleCanvasApi(req: IncomingMessage, path: string, query: URLSearchParams, deps: ViewerHttpDeps): boolean {
+  const m = path.match(/^\/api\/sessions\/(\d+)\/canvas(\/state)?$/);
+  if (!m) return false;
+  const sessionId = parseInt(m[1]!, 10);
+  const { store, service, json } = deps;
+  if (!deps.sessionExists(sessionId)) { json(404, { error: 'not found' }); return true; }
+
+  if (!m[2] && req.method === 'POST') {
+    deps.readBody().then(async (body) => {
+      let parsed: { dir?: unknown };
+      try { parsed = JSON.parse(body || '{}'); } catch { json(400, { error: 'invalid body' }); return; }
+      if (typeof parsed.dir !== 'string' || !parsed.dir.startsWith('/')) { json(400, { error: 'dir (absolute) required' }); return; }
+      const r = await service.openCanvas(sessionId, parsed.dir);
+      if (!r.ok) { json(400, { error: r.error }); return; }
+      deps.log?.(`CANVAS open session=${sessionId} ${r.item.id}:${r.item.rev} dir=${r.item.target}${r.created ? ' (created)' : ''}`);
+      json(200, { state: toPublicState(r.state), item: { id: r.item.id, dir: r.item.target, rev: r.item.rev }, created: r.created });
+    }).catch(() => json(500, { error: 'canvas failed' }));
+    return true;
+  }
+
+  if (!m[2] && req.method === 'DELETE') {
+    const item = service.canvasOf(sessionId);
+    if (!item) { json(404, { error: 'no canvas' }); return true; }
+    const state = service.close(sessionId, item.id);
+    deps.log?.(`CANVAS close session=${sessionId} ${item.id}`);
+    json(200, { state: state ? toPublicState(state) : null, dir: item.target });
+    return true;
+  }
+
+  if (!m[2] && req.method === 'GET') {
+    const item = service.canvasOf(sessionId);
+    json(200, item ? { id: item.id, dir: item.target, rev: item.rev } : null);
+    return true;
+  }
+
+  if (m[2]) {
+    const item = service.canvasOf(sessionId);
+    if (!item?.root) { json(404, { error: 'no canvas' }); return true; }
+    if (req.method === 'GET') {
+      const file = query.get('file') ?? 'index.html';
+      readState(item.root, file).then((state) => json(200, { file, state })).catch(() => json(500, { error: 'read failed' }));
+      return true;
+    }
+    if (req.method === 'POST') {
+      deps.readBody().then(async (body) => {
+        if (body.length > STATE_MAX_BYTES + 1024) { json(413, { error: 'state too large' }); return; }
+        let parsed: { file?: unknown; state?: unknown };
+        try { parsed = JSON.parse(body); } catch { json(400, { error: 'invalid body' }); return; }
+        if (typeof parsed.file !== 'string') { json(400, { error: 'file required' }); return; }
+        const ok = await writeState(item.root!, parsed.file, parsed.state);
+        if (!ok) { json(400, { error: 'bad file or state too large' }); return; }
+        json(200, { ok: true });
+      }).catch(() => json(500, { error: 'write failed' }));
+      return true;
+    }
+  }
+  void store;
+  json(405, { error: 'method not allowed' });
   return true;
 }

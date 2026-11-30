@@ -252,7 +252,7 @@ export function ReaderView({ sid, state, error, working, live = null, layout, do
   );
 }
 
-function Body({ state, error }: { state: ReaderState; error: string | null }) {
+export function Body({ state, error }: { state: ReaderState; error: string | null }) {
   const narrow = useNarrow();
   if (state.supported === false) {
     return <div className="rd-empty">Reader mode isn’t available for this pane’s program yet. Switch back to the terminal.</div>;
@@ -326,7 +326,7 @@ function useThemeName(): 'light' | 'dark' {
  * margins collapse the way they do in a message rendered whole. That is what makes the swap to the record's copy
  * (same words, rendered whole) land on the same pixels instead of jumping.
  */
-const LiveMessage = memo(function LiveMessage({ text, done }: { text: string; done: boolean }) {
+export const LiveMessage = memo(function LiveMessage({ text, done }: { text: string; done: boolean }) {
   const { closed, open } = useMemo(() => splitMarkdown(text), [text]);
   const pieces = open.trim() ? [...closed, open] : closed;
   return (
@@ -453,7 +453,7 @@ function Diff({ patch }: { patch: ReaderPatch }) {
   );
 }
 
-function Working({ since }: { since: number | null }) {
+export function Working({ since }: { since: number | null }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);

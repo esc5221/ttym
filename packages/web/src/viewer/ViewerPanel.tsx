@@ -10,6 +10,7 @@ import { CodeView } from './renderers/CodeView.js';
 import { ImageView } from './renderers/ImageView.js';
 import { DirView } from './renderers/DirView.js';
 import { viewSrc } from './content.js';
+import { CanvasView } from './canvas/CanvasView.js';
 import './viewer.css';
 
 /**
@@ -59,15 +60,16 @@ export function ViewerPanel({ sid, state, activeId, onSelect, onClose, onCloseAl
     <div className="viewer-panel" data-viewer-sid={sid}>
       {chrome === 'tabs' ? <ViewerTabs items={items} activeId={item?.id ?? null} onSelect={onSelect} onClose={onClose} trailing={trailing} /> : null}
       <div className="viewer-body">
-        {item ? <ViewBody key={`${item.id}:${item.rev}:${reloadNonce}:${reloadKey}`} item={item} onOpen={onOpen} jump={jump && jump.vid === item.id ? jump : undefined} /> : null}
+        {item ? <ViewBody key={`${item.id}:${item.rev}:${reloadNonce}:${reloadKey}`} sid={sid} item={item} onOpen={onOpen} jump={jump && jump.vid === item.id ? jump : undefined} /> : null}
       </div>
     </div>
   );
 }
 
-function ViewBody({ item, onOpen, jump }: { item: ViewItem; onOpen: (targets: string[]) => void; jump?: { line: number; col?: number; nonce: number } }) {
+function ViewBody({ sid, item, onOpen, jump }: { sid: number; item: ViewItem; onOpen: (targets: string[]) => void; jump?: { line: number; col?: number; nonce: number } }) {
   switch (item.renderer) {
-    case 'frame': return <FrameView item={item} />;
+    case 'canvas': return <CanvasView sid={sid} item={item} />;
+    case 'frame': return <FrameView sid={sid} item={item} />;
     case 'pdf': return <PdfView item={item} />;
     case 'markdown': return <MarkdownView item={item} />;
     case 'table': return <TableView item={item} />;

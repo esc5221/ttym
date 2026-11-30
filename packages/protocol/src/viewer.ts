@@ -15,7 +15,7 @@
 export type ViewKind = 'file' | 'dir' | 'url';
 
 /** How the web app draws a tab. Decided by the server so the rule lives once. */
-export type ViewRenderer = 'frame' | 'pdf' | 'markdown' | 'table' | 'json' | 'code' | 'image' | 'dir';
+export type ViewRenderer = 'frame' | 'pdf' | 'markdown' | 'table' | 'json' | 'code' | 'image' | 'dir' | 'canvas';
 
 export type ViewPresentation = 'pane' | 'full';
 
@@ -32,6 +32,13 @@ export interface ViewItem {
   /** Bumped when the same target is opened again; the client remounts the view. */
   rev: number;
   openedAt: number;
+  /**
+   * A canvas (`ttym canvas <dir>`): a directory the agent writes HTML into, shown as the pane's page with the
+   * conversation laid into it. At most one per session. Its files are watched; `changed` names the last batch
+   * (paths relative to the directory) so the client reloads only those frames, not the whole view.
+   */
+  canvas?: boolean;
+  changed?: { seq: number; files: string[] };
 }
 
 /** The last `ttym open`: which tab to bring forward, and how. Each client acts on a serial once. */

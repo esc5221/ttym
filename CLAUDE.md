@@ -163,6 +163,27 @@ ttym view close (<target> | --id <vid> | --all)
   push는 CMD.VIEW(0x11), 전체 스냅샷. active 탭·pane/full·스크롤은 클라이언트(localStorage).
 - 콘텐츠는 `/view/<cap>/…` (cap = 128bit 토큰, GET/HEAD, 읽기 전용 CORS). 제어는 `/api/sessions/:id/views`.
 
+## canvas (`ttym canvas`)
+
+에이전트가 쓰는 HTML 폴더를 칸의 화면으로 띄우고, 그 안에 대화창을 넣는다. 배치는 명령이 아니라 파일에 적는다.
+쓰는 법은 `ttym guide canvas`(에이전트에게 이걸 읽으라고 하면 된다).
+
+```sh
+ttym canvas ./canvas      # 이 칸의 화면 = canvas/index.html (폴더·첫 페이지가 없으면 만든다). 같은 폴더 다시 = 재로드
+ttym canvas --off         # 터미널로. 파일은 남는다
+```
+
+- 서버: 뷰어 탭 하나(렌더러 `canvas`, 디렉터리 tree scope, 세션당 하나) + 폴더 감시(server/src/viewer/canvas.ts).
+  바뀐 파일은 탭의 `changed {seq, files}`로 push — 웹은 그 파일의 iframe만 다시 그린다(index·자산이면 페이지, 카드 파일이면 그 카드).
+- canvas의 .html은 서빙할 때 `<head>` 바로 뒤에 런타임을 끼운다(`withRuntime`). 페이지는 sandbox iframe 그대로(same-origin 없음),
+  웹 앱과는 postMessage만: `ttym:slots`(<ttym-chat> 위치) · `ttym:size`(카드 높이 = 내용 아래 끝) · `ttym:draft` · `ttym:save` · `ttym:scroll`.
+- 대화창: `<ttym-chat>` 자리에 웹 앱이 겹쳐 그린다(web/src/viewer/canvas/CanvasView.tsx — reader 블록 + WebComposer, 페이지 스크롤을 따라감).
+  없으면 오른쪽 칸. 대화 속 canvas .html 링크·경로는 그 블록 뒤에 카드로 펼친다(index.html 제외).
+- 페이지 → 입력칸 초안(보내지 않음): `data-ttym-send` · `form[data-ttym-form]` · 글 선택 후 "입력칸에 인용"(`[file#id] "…"`) · `window.ttym.send`.
+  review-html의 `bp:compose`도 같은 길이다(일반 뷰어 탭 포함, canvas/bridge.ts). 웹 입력칸이 떠 있으면 composerStore `insert`로,
+  없으면 Claude 입력칸에 직접 친다(`submit: 'none'`).
+- `window.ttym.save(obj)` → `<dir>/.ttym-state/<file>.json`(`/api/sessions/:id/canvas/state`). 에이전트가 직접 읽어 고른 것을 본다.
+
 ## 임베드 (`ttym embed`)
 
 다른 웹앱에 ttym 패널을 넣는다. 소비처는 키로 grant를 받고, 패널은 그 grant가 닿는 워크스페이스·세션만 본다.

@@ -13,6 +13,8 @@ export interface ComposerState {
   draft: string | null;
   /** Messages on their way (the server types, presses Enter and checks). */
   pending: number;
+  /** Text handed in from outside the field (a canvas page, a review page), for the field to add to its draft. */
+  insert?: { seq: number; text: string } | null;
 }
 
 interface Extra {
@@ -25,6 +27,8 @@ interface Extra {
   /** Where the caret was and whether the field had the keyboard when it went away. */
   caret: number | null;
   focused: boolean;
+  /** How many fields for this session are on screen; with none, handed-in text is typed into the agent's own prompt. */
+  mounted: number;
 }
 
 const KEY = (sid: number) => `ttym-composer-draft-${sid}`;
@@ -47,7 +51,7 @@ export function updateComposer(sid: number, patch: (s: ComposerState) => Partial
   const cur = composerState(sid);
   const p = patch(cur);
   const next = { ...cur, ...p };
-  if (next.draft === cur.draft && next.pending === cur.pending) return;
+  if (next.draft === cur.draft && next.pending === cur.pending && next.insert === cur.insert) return;
   states.set(sid, next);
   if ('draft' in p) {
     try {
@@ -60,7 +64,7 @@ export function updateComposer(sid: number, patch: (s: ComposerState) => Partial
 
 export function composerExtra(sid: number): Extra {
   let e = extras.get(sid);
-  if (!e) { e = { chain: Promise.resolve(), sent: [], takenOver: '', caret: null, focused: false }; extras.set(sid, e); }
+  if (!e) { e = { chain: Promise.resolve(), sent: [], takenOver: '', caret: null, focused: false, mounted: 0 }; extras.set(sid, e); }
   return e;
 }
 
@@ -74,4 +78,17 @@ export function useComposerState(sid: number): ComposerState {
     },
     () => composerState(sid),
   );
+}
+
+let insertSeq = 0;
+
+/**
+ * Put text into the session's input, not sent: the person reads it and sends it. With the web field on screen it is
+ * added to the field's draft (the field takes over what the agent's prompt held, as typing would); without one it is
+ * typed into the agent's own prompt.
+ */
+export function handToComposer(sid: number, text: string, typeIntoAgent: (text: string) => Promise<unknown>): void {
+  if (!text) return;
+  if (composerExtra(sid).mounted > 0) { updateComposer(sid, () => ({ insert: { seq: ++insertSeq, text } })); return; }
+  void typeIntoAgent(text).catch(() => {});
 }

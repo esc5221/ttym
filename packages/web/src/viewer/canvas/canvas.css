@@ -1,0 +1,29 @@
+/* Canvas tab: the page frame fills the tab; the conversation is laid over the frame at its <ttym-chat> box, or
+   stands in a right-hand column when the page has none. */
+.cv-root { --cv-side-w: min(420px, 42%); position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg0); }
+/* White behind a page, as in a plain viewer tab (.viewer-frame): a page that sets no background has black text. */
+.cv-page { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+.cv-page[style*="right"] { width: auto; }
+.cv-slot { position: absolute; display: flex; min-width: 0; min-height: 0; overflow: hidden; }
+.cv-side { position: absolute; top: 0; right: 0; bottom: 0; width: var(--cv-side-w); display: flex; border-left: 1px solid var(--line); }
+@media (max-width: 760px) {
+  .cv-root { --cv-side-w: 100%; }
+  .cv-page[style*="right"] { right: 0 !important; bottom: 55%; height: auto; }
+  .cv-side { top: 45%; width: 100%; border-left: 0; border-top: 1px solid var(--line); }
+}
+
+.cv-chat { position: relative; flex: 1; min-width: 0; min-height: 0; background: var(--bg0); }
+.cv-chat .rd-col.cv-col { --rd-w: 100%; --rd-top: 16px; --rd-fs: 14px; padding-left: 14px; padding-right: 14px; }
+.cv-chat .rd-flow-dock { position: sticky; bottom: 0; background: var(--bg0); padding-bottom: 10px; }
+
+.cv-native { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--text-dim);
+  border: 1px dashed var(--line-strong, var(--line)); border-radius: 10px; padding: 10px 12px; }
+.cv-native button { font: inherit; color: var(--text); background: var(--bg1); border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+
+/* A canvas file the agent named, drawn in the reply. */
+.cv-card { margin: 10px 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg1); }
+.cv-card-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 10px;
+  font: 11px/1.6 var(--mono, ui-monospace, Menlo, monospace); color: var(--text-dim); border-bottom: 1px solid var(--line); }
+.cv-card-bar a { color: var(--text-dim); text-decoration: none; }
+.cv-card-bar a:hover { color: var(--text); }
+.cv-card iframe { display: block; width: 100%; height: 160px; border: 0; background: #fff; }

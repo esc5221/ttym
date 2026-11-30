@@ -13,10 +13,11 @@
  * nosniff, and no-cache so a regenerated report is never a stale one.
  */
 import { createReadStream } from 'node:fs';
-import { open as openFile, readdir, realpath, stat } from 'node:fs/promises';
+import { open as openFile, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 import type { StoredItem } from './store.js';
+import { withRuntime } from './canvas.js';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
@@ -204,12 +205,22 @@ export async function serveContent(req: IncomingMessage, res: ServerResponse, it
       return;
     }
     const index = await resolveForItem(item, `${rel}index.html`);
-    if (index.ok) { await serveFile(req, res, index.path); return; }
+    if (index.ok) { if (item.canvas) await serveCanvasPage(req, res, index.path); else await serveFile(req, res, index.path); return; }
     const listing = await listDirectory(item.root!, hit.path);
     const body = JSON.stringify(listing);
     res.writeHead(200, { ...BASE_HEADERS, 'Content-Type': 'application/json; charset=utf-8' });
     res.end(body);
     return;
   }
+  if (item.canvas && /\.html?$/i.test(hit.path)) { await serveCanvasPage(req, res, hit.path); return; }
   await serveFile(req, res, hit.path);
+}
+
+/** A canvas page goes out with the runtime in it (canvas.ts), whole: no Range, no ETag — it is small and always fresh. */
+async function serveCanvasPage(req: IncomingMessage, res: ServerResponse, filePath: string): Promise<void> {
+  let html: string;
+  try { html = await readFile(filePath, 'utf8'); } catch { res.writeHead(404, BASE_HEADERS); res.end('not found'); return; }
+  const body = Buffer.from(withRuntime(html), 'utf8');
+  res.writeHead(200, { ...BASE_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': body.length });
+  res.end(req.method === 'HEAD' ? undefined : body);
 }

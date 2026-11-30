@@ -25,6 +25,7 @@ import { randomBytes } from 'node:crypto';
 import { VIEW_MAX_TABS, type ViewPresentation, type ViewRenderer } from '@ttym/protocol';
 import { ViewerStore, type StoredItem, type StoredState, type ViewScope } from './store.js';
 import { findNearest, describeNearest, stripTrailingParticle } from './nearest.js';
+import { prepareCanvasDir } from './canvas.js';
 
 export interface OpenOptions {
   presentation?: ViewPresentation;
@@ -193,6 +194,55 @@ export class ViewerService {
     };
     this.store.set(sessionId, state);
     return { state, results };
+  }
+
+  /**
+   * `ttym canvas <dir>`: this directory becomes the session's canvas, a tab of its own (renderer `canvas`)
+   * brought forward. The directory and a first index.html are made if missing. One canvas per session: a
+   * different directory replaces the old one; the same one again is a reload (rev+1).
+   */
+  async openCanvas(sessionId: number, dir: string): Promise<{ ok: true; state: StoredState; item: StoredItem; created: boolean } | { ok: false; error: string }> {
+    if (!dir.startsWith('/')) return { ok: false, error: `path must be absolute: ${dir}` };
+    let existed = true;
+    try { if (!(await stat(dir)).isDirectory()) return { ok: false, error: `not a directory: ${dir}` }; } catch { existed = false; }
+    try { await prepareCanvasDir(dir); } catch (e) { return { ok: false, error: `cannot make ${dir}: ${(e as Error).message}` }; }
+    let real: string;
+    try { real = await realpath(dir); } catch { return { ok: false, error: `not found: ${dir}` }; }
+    const current = this.store.get(sessionId);
+    const now = Date.now();
+    let items: StoredItem[] = current ? current.items.map((item) => ({ ...item })) : [];
+    const same = items.find((item) => item.canvas && item.target === real);
+    let item: StoredItem;
+    if (same) {
+      item = { ...same, rev: same.rev + 1, openedAt: now };
+      items = items.map((i) => (i.id === same.id ? item : i));
+    } else {
+      items = items.filter((i) => !i.canvas);
+      if (items.length >= VIEW_MAX_TABS) return { ok: false, error: `too many tabs (max ${VIEW_MAX_TABS})` };
+      const id = newId(new Set(items.map((i) => i.id)));
+      item = { id, kind: 'dir', target: real, name: basename(real) || real, renderer: 'canvas', rev: 1, openedAt: now, canvas: true, cap: newCap(), root: real, scope: 'tree' };
+      items.push(item);
+    }
+    const serial = (current?.serial ?? 0) + 1;
+    const state: StoredState = { version: (current?.version ?? 0) + 1, items, serial, lastOpen: { itemId: item.id, presentation: 'pane', serial } };
+    this.store.set(sessionId, state);
+    return { ok: true, state, item, created: !existed };
+  }
+
+  /** The session's canvas tab, if it has one. */
+  canvasOf(sessionId: number): StoredItem | null {
+    return this.store.get(sessionId)?.items.find((item) => item.canvas) ?? null;
+  }
+
+  /** Files changed under a canvas: name them on the tab, so each client reloads just those frames. No tab comes forward. */
+  noteCanvasChange(sessionId: number, itemId: string, files: string[]): void {
+    const current = this.store.get(sessionId);
+    const at = current?.items.findIndex((item) => item.id === itemId) ?? -1;
+    if (!current || at === -1) return;
+    const prev = current.items[at]!;
+    const items = current.items.slice();
+    items[at] = { ...prev, changed: { seq: (prev.changed?.seq ?? 0) + 1, files } };
+    this.store.set(sessionId, { ...current, version: current.version + 1, items });
   }
 
   close(sessionId: number, itemId: string): StoredState | null {

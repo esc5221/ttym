@@ -136,3 +136,35 @@ export async function cmdView() {
   if (hasFlag('--json')) return printOutput({ session: label, sessionId, state: data.state }, true);
   console.log(`closed ${id} in ${label}`);
 }
+
+/**
+ * `ttym canvas <dir>` — this pane's page becomes <dir>/index.html, the conversation laid into it.
+ * `ttym canvas --off` closes it (the files stay). `ttym guide canvas` says how to write one.
+ */
+export async function cmdCanvas() {
+  const args = process.argv.slice(3);
+  const port = getPort();
+  await ensureCompatibleServer(port);
+  const { sessionId, label } = await resolveTargetSession(port, args);
+  if (hasFlag('--off')) {
+    const data = await fetchDelete(port, `/api/sessions/${sessionId}/canvas`);
+    if (!data || data.error) { console.error(`canvas: ${data?.error ?? 'no response'}`); process.exit(EXIT.NOT_FOUND); }
+    if (hasFlag('--json')) return printOutput({ session: label, sessionId, closed: data.dir }, true);
+    console.log(`canvas closed in ${label} (files stay in ${data.dir})`);
+    return;
+  }
+  const dirArg = positionals(args)[0];
+  if (!dirArg) {
+    const cur = await fetchJson(port, `/api/sessions/${sessionId}/canvas`);
+    if (hasFlag('--json')) return printOutput({ session: label, sessionId, canvas: cur }, true);
+    if (!cur) { console.error('usage: ttym canvas <dir> [--to <addr>]   (ttym canvas --off to close; ttym guide canvas)'); process.exit(EXIT.USAGE); }
+    console.log(`${cur.dir}  → ${label}`);
+    return;
+  }
+  const dir = resolve(expandHome(dirArg));
+  const data = await fetchPost(port, `/api/sessions/${sessionId}/canvas`, { dir });
+  if (!data || data.error) { console.error(`canvas: ${data?.error ?? 'no response'}`); process.exit(EXIT.FAIL); }
+  if (hasFlag('--json')) return printOutput({ session: label, sessionId, ...data.item, created: data.created }, true);
+  console.log(`canvas ${data.item.dir}${data.created ? ' (made, with a first index.html)' : data.item.rev > 1 ? `  (reloaded, rev ${data.item.rev})` : ''}  → ${label}`);
+  console.log('   write HTML there; <ttym-chat> in index.html places the conversation. ttym guide canvas');
+}

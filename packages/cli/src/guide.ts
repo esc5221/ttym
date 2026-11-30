@@ -91,7 +91,60 @@ members can run in parallel; each finishes on its own.
   "interrupted" (Esc or a denied prompt). Hand the work over again.
 `;
 
-const TOPICS: Record<string, string> = { agents: AGENTS, markup: READER_MARKUP_GUIDE };
+const CANVAS = `# ttym canvas: a page you write, with the conversation inside it
+
+  ttym canvas <dir>      this pane shows <dir>/index.html as its page (dir and a first page are made if missing)
+  ttym canvas --off      back to the terminal; the files stay
+
+Everything else is files. Write HTML into <dir>; the pane redraws a file as soon as it
+changes (only that file — scroll and what the person picked stay).
+
+## The page: <dir>/index.html
+
+Design it however suits the work: a plan beside the chat, the chat under a table,
+a full-width board with a narrow chat column. Put the conversation where it belongs:
+
+  <ttym-chat></ttym-chat>          the conversation and the input box draw in this box.
+                                   Size and place it with CSS like any block (it needs a
+                                   height: give it one, or put it in a grid/flex row).
+
+Without a <ttym-chat> the conversation goes in a column on the right.
+
+## Cards in the conversation
+
+Any other .html in <dir> can appear at a point of the conversation: name it in your
+reply as a link or a path, and the reader draws the file there as a card.
+
+  비교는 [compare.html](compare.html)에 있습니다.        or   \`plan/step2.html\`
+
+Write the file before you send the reply. Rewrite it later and the card updates in
+place (an earlier card too). Keep cards small; the page is for the big picture.
+
+## Back to you
+
+What the person picks reaches your input box as a draft; they read it and send it.
+
+  <button data-ttym-send="2단계는 B안으로">B안</button>    puts that text (no value: the button's text)
+  <form data-ttym-form="설정"> <input name="port"> <button>보내기</button> </form>
+                                                         puts "[설정]\nport: 7690"
+  selecting text in a page offers "입력칸에 인용"           puts [file#id] "the text" — give sections
+                                                         an id so you know where it came from
+  window.ttym.send(text)                                   the same from your own script
+
+review-html pages (data-review + review.js) work as they are: their 'bp 입력창에 넣기' button
+puts the result into this input.
+
+## Keeping state
+
+  window.ttym.save(obj)       kept in <dir>/.ttym-state/<file>.json — read it yourself to see what
+                              the person picked without being told
+  window.ttym.state           what was saved last time (also after a reload);
+                              addEventListener('ttym:ready', e => e.detail.state)
+
+Pages run sandboxed: no cookies, no fetch to ttym. Relative links to files in <dir> work.
+`;
+
+const TOPICS: Record<string, string> = { agents: AGENTS, markup: READER_MARKUP_GUIDE, canvas: CANVAS };
 
 export function cmdGuide() {
   const topic = process.argv[3];

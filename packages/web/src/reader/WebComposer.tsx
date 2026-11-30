@@ -74,6 +74,7 @@ export const WebComposer = forwardRef<ComposerHandle, {
   const setPending = useCallback((f: (n: number) => number) => updateComposer(sid, (s) => ({ pending: f(s.pending) })), [sid]);
   const owned = draft !== null || pending > 0;
   const value = draft ?? (pending > 0 ? '' : mirror);
+  const { insert } = useComposerState(sid);
   const [note, setNote] = useState<string | null>(null);
   const lastEsc = useRef(0);
 
@@ -366,6 +367,21 @@ export const WebComposer = forwardRef<ComposerHandle, {
       setNote(null);
     }, (err) => setNote(`Image not uploaded: ${(err as Error).message}`));
   };
+
+  // Text handed in from a page (canvas, review): onto the end of what is here, the agent's prompt taken over if it held
+  // anything, the keyboard into the field so the person can read it, change it and send it.
+  useEffect(() => { extra.mounted++; return () => { extra.mounted--; }; }, [extra]);
+  useEffect(() => {
+    if (!insert) return;
+    updateComposer(sid, () => ({ insert: null }));
+    const base = owned ? (draft ?? '') : mirror;
+    if (!owned && mirror) { clearAgentPrompt(view.lines.length); extra.takenOver = mirror; }
+    const next = base ? `${base.replace(/\n*$/, '')}\n${insert.text}` : insert.text;
+    setDraft(next);
+    extra.caret = next.length;
+    const el = area.current;
+    if (el) { el.focus({ preventScroll: true }); requestAnimationFrame(() => el.setSelectionRange(next.length, next.length)); }
+  }, [insert?.seq]);
 
   const placeholder = !owned && !mirror ? (view.placeholder ?? (busy ? 'Queue a message…' : 'Message')) : undefined;
 

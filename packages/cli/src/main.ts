@@ -13,7 +13,7 @@ import { cmdService } from './service.js';
 import { cmdRemote } from './remote.js';
 import { cmdEmbed } from './embed.js';
 import { cmdUpgrade, cmdVersion } from './upgrade.js';
-import { cmdOpen, cmdView } from './viewer.js';
+import { cmdCanvas, cmdOpen, cmdView } from './viewer.js';
 import { cmdGuide } from './guide.js';
 import { readHosts, runRemote, splitRemote } from './hosts.js';
 import { cmdNew, cmdSplit, cmdSendAddr, cmdResizeAddr, cmdKillAddr, cmdScreenAddr, cmdAwaitAddr, cmdTurn, cmdCommandsAddr, cmdOutputAddr } from './sessions.js';
@@ -50,10 +50,12 @@ function printHelp() {
   console.log('  turn <interaction> [--full]  What an agent did in that turn (the await footer names it)');
   console.log('  guide agents                 How agents in panes talk to each other');
   console.log('  guide markup                 The answer markup the reader draws (what the SessionStart hook hands Claude)');
+  console.log('  guide canvas                 How to write a canvas: a page with the conversation laid into it');
   console.log('  commands <addr>              Command history with exit codes (shell integration)');
   console.log('  output <addr> [--cmd N]      One command output, precisely sliced');
   console.log('  open <path|url>... [--to <addr>] [--full|--pane] [--root <dir>]  Open inside the pane (md·csv·html·images·dirs·urls)');
   console.log('  view list|close              Viewer tabs of a pane (close <target> | --id <vid> | --all)');
+  console.log('  canvas <dir> | --off         The pane shows <dir>/index.html with the conversation in it (guide canvas)');
   console.log('  map refresh [--model haiku]  AI-summarize stale sessions into the work map');
   console.log('  search <query…> [--lex]      Which session is it? (AI over summaries and prompts; --lex stays on this machine)');
   console.log('  status                       Show server & session info');
@@ -74,7 +76,7 @@ function printHelp() {
 
 
 const VERBS = ['attach', 'ls', 'new', 'split', 'send', 'screen', 'resize', 'kill', 'await', 'turn', 'guide',
-  'commands', 'output', 'open', 'view', 'start', 'stop', 'restart', 'status', 'current', 'workspace', 'meta',
+  'commands', 'output', 'open', 'view', 'canvas', 'start', 'stop', 'restart', 'status', 'current', 'workspace', 'meta',
   'agent', 'map', 'search', 'service', 'remote', 'embed', 'upgrade', 'version', 'log', 'help'];
 
 function editDistance(a, b) {
@@ -128,6 +130,7 @@ switch (cmd) {
   case 'commands': await cmdCommandsAddr(); break;
   case 'output':  await cmdOutputAddr(); break;
   case 'open':    await cmdOpen(); break;
+  case 'canvas':  await cmdCanvas(); break;
   case 'view':    await cmdView(); break;
   case 'start':   cmdStart(); break;
   case 'stop':    cmdStop(); break;
