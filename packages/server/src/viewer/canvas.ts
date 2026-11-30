@@ -179,12 +179,17 @@ export const CANVAS_RUNTIME = `(() => {
   const api = { file, state: null, send: (t) => post({ type: 'ttym:draft', text: String(t) }), save: (s) => { api.state = s; post({ type: 'ttym:save', file, state: s }); } };
   window.ttym = api;
   const css = document.createElement('style');
-  css.textContent = 'ttym-chat{display:block;min-height:320px;min-width:0}'
+  // Scrollbars as in the rest of ttym: thin, invisible until the pointer is over what scrolls. Injected first, so a
+  // page that styles its own scrollbars wins.
+  css.textContent = '*{scrollbar-width:thin;scrollbar-color:transparent transparent}'
+    + '*:hover{scrollbar-color:rgba(128,128,128,.45) transparent}'
+    + 'ttym-chat{display:block;min-height:320px;min-width:0}'
     + '.ttym-quote{position:fixed;z-index:2147483647;font:13px/1 -apple-system,system-ui,sans-serif;padding:7px 10px;border-radius:8px;border:0;'
     + 'background:#2f2b26;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer}'
     + ':is([data-ttym-send],[data-ttym-submit])[data-ttym-picked]{outline:2px solid #2f6fe0 !important;outline-offset:1px}'
     + ':is([data-ttym-send],[data-ttym-submit])[data-ttym-picked]::before{content:"✓ "}';
-  (document.head || document.documentElement).appendChild(css);
+  const head = document.head || document.documentElement;
+  head.insertBefore(css, head.firstChild);
 
   // What the conversation should look like there: the page's own colours and type at that spot, unless the
   // element says otherwise (theme="light|dark", font-size="13", accent="#2f5fd0", font="…").
