@@ -116,6 +116,8 @@ export interface SleeperDeps {
   now?: () => number;
   /** Scales every internal delay; tests set it small. */
   timeScale?: number;
+  /** 동시에 진행하는 깨우기 수. 기본 WAKE_CONCURRENCY. */
+  wakeConcurrency?: number;
 }
 
 export const AGENT_RE = /(^|\/)(claude|codex)(\b|[-.\/])/;
@@ -130,6 +132,38 @@ const KINDS: Record<AgentKind, { idKey: string; lastKey: string; resumeExtra: st
 export const TICK_MS = 60_000;
 const SLEEP_BATCH = 3;
 const QUEUE_MAX_BYTES = 64 * 1024;
+
+/**
+ * 동시에 진행하는 깨우기 수. 서버가 다시 뜬 직후처럼 자는 pane 수십 개에 입력이 한꺼번에 오면
+ * resume(대화 기록 읽기 + MCP 기동 + 수백 MB)이 한꺼번에 돌아 머신을 누른다. 넘는 깨우기는 줄을 서고,
+ * 앞의 것이 준비되면(또는 실패하면) 다음이 시작한다. 줄 선 동안 입력은 평소처럼 큐에 쌓인다.
+ */
+export const WAKE_CONCURRENCY = 3;
+
+/** 깨우기 자리. acquire 는 자리가 날 때까지 기다리고, 돌려받은 함수를 한 번 부르면 자리를 놓는다. */
+export class WakeSlots {
+  private running = 0;
+  private waiting: Array<() => void> = [];
+  constructor(private readonly limit: number) {}
+  get active(): number { return this.running; }
+  get queued(): number { return this.waiting.length; }
+  async acquire(onWait?: () => void): Promise<() => void> {
+    if (this.running >= this.limit) {
+      onWait?.();
+      await new Promise<void>((r) => this.waiting.push(r));
+    } else {
+      this.running++;
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = this.waiting.shift();
+      if (next) next();          // 자리를 그대로 넘긴다 (running 은 그대로)
+      else this.running--;
+    };
+  }
+}
 
 /**
  * 텍스트와 그 뒤의 Enter(CR) 사이에 두는 간격. 둘이 한 번의 PTY 읽기에 들어가면 TUI가
@@ -460,6 +494,7 @@ export class AgentSleeper {
   private pressureAfterMs = 0;
   private timer: NodeJS.Timeout | null = null;
   private inFlight = new Set<number>();
+  private readonly wakeSlots: WakeSlots;
   private readonly bootAt: number;
   private readonly now: () => number;
   private readonly scale: number;
@@ -467,6 +502,7 @@ export class AgentSleeper {
   constructor(private readonly deps: SleeperDeps) {
     this.now = deps.now ?? (() => Date.now());
     this.scale = deps.timeScale ?? 1;
+    this.wakeSlots = new WakeSlots(deps.wakeConcurrency ?? WAKE_CONCURRENCY);
     this.bootAt = this.now();
   }
 
@@ -673,15 +709,23 @@ export class AgentSleeper {
     // Ctrl-U clears whatever sits on the shell line, then resume through the CLI so the
     // flag layering (config → env → argv) stays in one place. PORT= because the pane's
     // ttym may predate TTYM_PORT awareness — an env prefix is harmless everywhere.
-    session.writeRaw(Buffer.from([0x15]));
-    await this.delay(100);
-    // Run stored args through resumeArgsFrom again: a pane that went to sleep before it rejoined split values and
-    // dropped a trailing `resume <id>` gets a clean line too (those args were whitespace words, so the join is lossless).
-    const stored = l.state.args?.length ? resumeArgsFrom(['_', ...l.state.args].join(' ')) : [];
-    const extra = [...KINDS[l.state.agent].resumeExtra, ...stored].map(shellQuote).join(' ');
-    session.writeRaw(Buffer.from(`PORT=${this.deps.port} ttym agent resume ${l.state.agent}${extra ? ' ' + extra : ''}\r`));
-
-    const ready = await this.waitReady(id, session);
+    // 자리가 날 때까지 기다린다(WAKE_CONCURRENCY). 기다리는 동안 들어온 입력은 게이트가 큐에 담는다.
+    const release = await this.wakeSlots.acquire(() =>
+      this.deps.log(`WAKE session=${id} waiting for a slot (${this.wakeSlots.active} running, ${this.wakeSlots.queued + 1} queued)`));
+    let ready: { ok: true } | { ok: false; error: string };
+    try {
+      if (!this.live.get(id) || session.isDead) return { ok: true }; // removed while it waited
+      session.writeRaw(Buffer.from([0x15]));
+      await this.delay(100);
+      // Run stored args through resumeArgsFrom again: a pane that went to sleep before it rejoined split values and
+      // dropped a trailing `resume <id>` gets a clean line too (those args were whitespace words, so the join is lossless).
+      const stored = l.state.args?.length ? resumeArgsFrom(['_', ...l.state.args].join(' ')) : [];
+      const extra = [...KINDS[l.state.agent].resumeExtra, ...stored].map(shellQuote).join(' ');
+      session.writeRaw(Buffer.from(`PORT=${this.deps.port} ttym agent resume ${l.state.agent}${extra ? ' ' + extra : ''}\r`));
+      ready = await this.waitReady(id, session);
+    } finally {
+      release();
+    }
     const cur = this.live.get(id);
     if (!cur) return { ok: true }; // removed meanwhile (session died)
     if (!ready.ok) {

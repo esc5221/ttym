@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AgentSleeper, busyChildOf, claudePromptUp, composerText, findAgentProcess, isInteractiveAgent, isPassiveInput, parseSleepAfter, rejoinSplitWords, resumeArgsFrom, turnIsStale, type AgentStatusFile, type ProcInfo, type SleepState } from './agent-sleep.js';
+import { AgentSleeper, WakeSlots, busyChildOf, claudePromptUp, composerText, findAgentProcess, isInteractiveAgent, isPassiveInput, parseSleepAfter, rejoinSplitWords, resumeArgsFrom, turnIsStale, type AgentStatusFile, type ProcInfo, type SleepState } from './agent-sleep.js';
 import type { Session } from './session.js';
 import type { ScreenRun } from '@ttym/protocol';
 
@@ -849,5 +849,33 @@ describe('wake readiness and the sleep/wake race', () => {
     expect(h.session.writes).toEqual(['typed']);
     expect(h.session.raw.some((r) => r.includes('agent resume'))).toBe(false);
     expect(h.meta().agentSleep).toBeNull();
+  });
+});
+
+describe('WakeSlots (동시 깨우기 상한)', () => {
+  it('상한까지는 바로 자리를 주고, 넘는 것은 줄을 세워 앞의 것이 놓을 때 순서대로 준다', async () => {
+    const slots = new WakeSlots(2);
+    const order: string[] = [];
+    const waits: string[] = [];
+    const a = await slots.acquire(); order.push('a');
+    const b = await slots.acquire(); order.push('b');
+    const pc = slots.acquire(() => waits.push('c')).then((r) => { order.push('c'); return r; });
+    const pd = slots.acquire(() => waits.push('d')).then((r) => { order.push('d'); return r; });
+    await tick(1);
+    expect(order).toEqual(['a', 'b']);
+    expect(waits).toEqual(['c', 'd']);
+    expect(slots.active).toBe(2);
+    expect(slots.queued).toBe(2);
+    a(); a();                              // 두 번 놓아도 한 자리만 돌아간다
+    const c = await pc;
+    expect(order).toEqual(['a', 'b', 'c']);
+    expect(slots.active).toBe(2);
+    expect(slots.queued).toBe(1);
+    b();
+    const d = await pd;
+    expect(order).toEqual(['a', 'b', 'c', 'd']);
+    c(); d();
+    expect(slots.active).toBe(0);
+    expect(slots.queued).toBe(0);
   });
 });
