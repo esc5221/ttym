@@ -1,20 +1,49 @@
-/* Canvas tab: the page frame fills the tab; the conversation is laid over the frame at its <ttym-chat> box, or
-   stands in a right-hand column when the page has none. */
-.cv-root { --cv-side-w: min(420px, 42%); position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg0); }
+/* Canvas tab: the page frame fills the tab (less what a right/bottom panel takes); the conversation is a panel over it. */
+.cv-root { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg0); }
 /* White behind a page, as in a plain viewer tab (.viewer-frame): a page that sets no background has black text. */
-.cv-page { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
-.cv-page[style*="right"] { width: auto; }
-.cv-slot { position: absolute; display: flex; min-width: 0; min-height: 0; overflow: hidden; }
-.cv-side { position: absolute; top: 0; right: 0; bottom: 0; width: var(--cv-side-w); display: flex; border-left: 1px solid var(--line); }
-@media (max-width: 760px) {
-  .cv-root { --cv-side-w: 100%; }
-  .cv-page[style*="right"] { right: 0 !important; bottom: 55%; height: auto; }
-  .cv-side { top: 45%; width: 100%; border-left: 0; border-top: 1px solid var(--line); }
-}
+.cv-page { position: absolute; top: 0; left: 0; border: 0; background: #fff; }
+
+/* The panel. Its colour tokens may be redefined inline from the page's look (CanvasView lookStyle). */
+.cv-panel { position: absolute; z-index: 5; display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  background: var(--bg0); color: var(--text); }
+.cv-panel.cv-m-right { border-left: 1px solid var(--line); }
+.cv-panel.cv-m-bottom { border-top: 1px solid var(--line); }
+.cv-panel.cv-m-float { border: 1px solid var(--line-strong); border-radius: 12px; overflow: hidden; box-shadow: 0 12px 40px rgba(0, 0, 0, .28); }
+.cv-panel.cv-collapsed { border: 1px solid var(--line-strong); border-radius: 12px 12px 0 0; box-shadow: 0 -6px 24px rgba(0, 0, 0, .14); }
+
+.cv-bar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 28px; padding: 0 6px 0 12px;
+  font: 11.5px/1 var(--sans, system-ui, sans-serif); color: var(--text-dim); border-bottom: 1px solid var(--line); user-select: none; }
+.cv-m-float .cv-bar { cursor: move; }
+.cv-bar-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; letter-spacing: .02em; }
+.cv-bar-btns { display: inline-flex; gap: 2px; min-width: 0; overflow: hidden; }
+.cv-bar-btns button { font: inherit; color: var(--text-dim); background: none; border: 0; border-radius: 5px; padding: 4px 6px; cursor: pointer; white-space: nowrap; }
+.cv-bar-btns button:hover { color: var(--text); background: var(--bg2, rgba(128, 128, 128, .14)); }
+.cv-bar-btns button.on { color: var(--accent); }
+.cv-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); display: inline-block; }
+
+/* Resize grips: the edge facing the page (or the corner of a floating window). */
+.cv-grip { position: absolute; z-index: 2; }
+.cv-grip::after { content: ''; position: absolute; background: var(--accent); opacity: 0; transition: opacity .12s; }
+.cv-grip:hover::after { opacity: .6; }
+.cv-grip-left { top: 0; bottom: 0; left: -4px; width: 8px; cursor: ew-resize; }
+.cv-grip-left::after { top: 0; bottom: 0; left: 3px; width: 2px; }
+.cv-grip-top { left: 0; right: 0; top: -4px; height: 8px; cursor: ns-resize; }
+.cv-grip-top::after { left: 0; right: 0; top: 3px; height: 2px; }
+.cv-grip-corner { right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 55%, var(--line-strong) 55%, var(--line-strong) 62%, transparent 62%, transparent 72%, var(--line-strong) 72%, var(--line-strong) 79%, transparent 79%); }
+.cv-shield { position: absolute; inset: 0; z-index: 50; }
+
+.cv-pill { position: absolute; right: 14px; bottom: 14px; z-index: 6; display: inline-flex; align-items: center; gap: 6px;
+  font: 12px/1 var(--sans, system-ui, sans-serif); padding: 8px 14px; border-radius: 999px; cursor: pointer;
+  color: var(--text); background: var(--bg1); border: 1px solid var(--line-strong); box-shadow: 0 4px 16px rgba(0, 0, 0, .22); }
 
 .cv-chat { position: relative; flex: 1; min-width: 0; min-height: 0; background: var(--bg0); }
-.cv-chat .rd-col.cv-col { --rd-w: 100%; --rd-top: 16px; --rd-fs: 14px; padding-left: 14px; padding-right: 14px; }
+.cv-chat .rd-col.cv-col { --rd-w: 100%; --rd-top: 14px; --rd-fs: var(--cv-fs, 14px); padding-left: 14px; padding-right: 14px; }
 .cv-chat .rd-flow-dock { position: sticky; bottom: 0; background: var(--bg0); padding-bottom: 10px; }
+.cv-chat-folded { flex: 0 0 auto; }
+.cv-chat-folded .rd-col.cv-col { --rd-top: 8px; min-height: 0; padding-bottom: 0; }
+.cv-chat-folded .rd-flow-dock { position: static; padding-top: 6px; }
+.cv-last { font-size: 13px; color: var(--text-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 8px; }
 
 .cv-native { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--text-dim);
   border: 1px dashed var(--line-strong, var(--line)); border-radius: 10px; padding: 10px 12px; }
@@ -22,8 +51,17 @@
 
 /* A canvas file the agent named, drawn in the reply. */
 .cv-card { margin: 10px 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg1); }
-.cv-card-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 10px;
-  font: 11px/1.6 var(--mono, ui-monospace, Menlo, monospace); color: var(--text-dim); border-bottom: 1px solid var(--line); }
-.cv-card-bar a { color: var(--text-dim); text-decoration: none; }
-.cv-card-bar a:hover { color: var(--text); }
+.cv-card-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 6px 2px 10px; min-height: 26px;
+  font: 11px/1.6 var(--mono, ui-monospace, Menlo, monospace); color: var(--text-dim); border-bottom: 1px solid var(--line); background: var(--bg1); }
+.cv-card-acts { display: inline-flex; gap: 2px; }
+.cv-card-acts a, .cv-card-acts button { font: 12px/1 system-ui, sans-serif; color: var(--text-dim); text-decoration: none; background: none; border: 0;
+  border-radius: 5px; padding: 4px 6px; cursor: pointer; }
+.cv-card-acts a:hover, .cv-card-acts button:hover { color: var(--text); background: var(--bg2, rgba(128, 128, 128, .14)); }
 .cv-card iframe { display: block; width: 100%; height: 160px; border: 0; background: #fff; }
+.cv-card.cv-folded iframe { display: none; }
+.cv-card.cv-folded .cv-card-bar { border-bottom: 0; }
+
+/* A card shown big: over the whole canvas, Esc or ✕ to put it back. */
+.cv-big { position: absolute; inset: 12px; z-index: 20; display: flex; flex-direction: column; border: 1px solid var(--line-strong);
+  border-radius: 12px; overflow: hidden; background: var(--bg1); box-shadow: 0 16px 60px rgba(0, 0, 0, .35); }
+.cv-big iframe { flex: 1; width: 100%; border: 0; background: #fff; }

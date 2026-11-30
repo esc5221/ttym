@@ -93,7 +93,8 @@ members can run in parallel; each finishes on its own.
 
 const CANVAS = `# ttym canvas: a page you write, with the conversation inside it
 
-  ttym canvas <dir>      this pane shows <dir>/index.html as its page (dir and a first page are made if missing)
+  ttym canvas <dir>      this pane shows <dir>/index.html as its page (dir and a first page are made if missing;
+                         the first page is a board to rewrite: state · things to decide with buttons · note · log)
   ttym canvas --off      back to the terminal; the files stay
 
 Everything else is files. Write HTML into <dir>; the pane redraws a file as soon as it
@@ -110,6 +111,14 @@ a full-width board with a narrow chat column. Put the conversation where it belo
 
 Without a <ttym-chat> the conversation goes in a column on the right.
 
+It takes the page's colours and font at that spot. To set them yourself:
+
+  <ttym-chat theme="light" font-size="13" accent="#2f5fd0"></ttym-chat>
+
+The person can move it (page place / right / bottom / floating), drag its edge, fold it to
+its input, or hide it; that is kept per canvas in their browser. Design the page so it still
+reads with the chat folded.
+
 ## Cards in the conversation
 
 Any other .html in <dir> can appear at a point of the conversation: name it in your
@@ -118,7 +127,8 @@ reply as a link or a path, and the reader draws the file there as a card.
   비교는 [compare.html](compare.html)에 있습니다.        or   \`plan/step2.html\`
 
 Write the file before you send the reply. Rewrite it later and the card updates in
-place (an earlier card too). Keep cards small; the page is for the big picture.
+place (an earlier card too). Keep cards small; the page is for the big picture. The person
+can fold a card or open it over the whole canvas.
 
 ## Back to you
 
@@ -134,7 +144,9 @@ What the person picks reaches your input box as a draft; they read it and send i
                                                          puts "[설정]\nport: 7690"
   selecting text in a page offers "입력칸에 인용"           puts [file#id] "the text" — give sections
                                                          an id so you know where it came from
-  window.ttym.send(text)                                   the same from your own script
+  <button data-ttym-submit="배포해">배포</button>          sends it at once (no draft) — for unambiguous
+                                                         actions only; marked like a pick
+  window.ttym.send(text) / window.ttym.submit(text)        the same from your own script
 
 review-html pages (data-review + review.js) work as they are: their 'bp 입력창에 넣기' button
 puts the result into this input.

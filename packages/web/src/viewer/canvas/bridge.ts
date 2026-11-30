@@ -10,9 +10,13 @@ import { viewUrl } from '../content.js';
  * A message counts only when it comes from a frame inside `box` — pages are sandboxed and their origin is "null",
  * so the frame itself is the identity.
  */
+/** What the page looks like where it put <ttym-chat> (canvas runtime `lookOf`). */
+export interface ChatLook { bg: string; color: string; font: string; fontSize: string | null; theme: string | null; accent: string | null }
+export interface ChatSlot { x: number; y: number; w: number; h: number; look?: ChatLook }
+
 export interface BridgeHandlers {
   /** <ttym-chat> boxes of the page frame, in that frame's viewport. */
-  onSlots?: (frame: HTMLIFrameElement, slots: Array<{ x: number; y: number; w: number; h: number }>) => void;
+  onSlots?: (frame: HTMLIFrameElement, slots: ChatSlot[]) => void;
   /** The document height of a frame (cards size to it). */
   onSize?: (frame: HTMLIFrameElement, h: number) => void;
 }
@@ -48,7 +52,8 @@ export function bridgeFrames(box: HTMLElement, sid: number, item: ViewItem | nul
         }).catch(() => {});
         break;
       case 'ttym:undraft': if (typeof m.text === 'string') takeFromComposer(sid, m.text); break;
-      case 'ttym:slots': handlers.onSlots?.(frame, Array.isArray(m.slots) ? (m.slots as Array<{ x: number; y: number; w: number; h: number }>) : []); break;
+      case 'ttym:slots': handlers.onSlots?.(frame, Array.isArray(m.slots) ? (m.slots as ChatSlot[]) : []); break;
+      case 'ttym:submit': if (typeof m.text === 'string' && m.text.trim()) void api.submitToSession(API_BASE, sid, m.text, 'cr').catch(() => {}); break;
       case 'ttym:size': if (typeof m.h === 'number') handlers.onSize?.(frame, m.h); break;
       case 'ttym:scroll': if (typeof m.y === 'number') scrolls.set(key, m.y); break;
       case 'ttym:draft': if (typeof m.text === 'string') handToAgent(sid, m.text); break;

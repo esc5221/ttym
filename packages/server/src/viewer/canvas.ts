@@ -52,32 +52,98 @@ export async function writeState(dir: string, rel: string, state: unknown): Prom
   return true;
 }
 
-/** The page a canvas starts with when its directory has none: says what the directory is for, holds the conversation. */
+/**
+ * The page a canvas starts with when its directory has none: a board — where things stand, what to decide (each
+ * with buttons that put a reply into the input), a free note, a log — with the conversation beside it (below on a
+ * narrow pane). The agent rewrites it; it is a working starting point, not a fixed form.
+ */
 export const STARTER_INDEX = `<!doctype html>
 <html lang="ko">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>canvas</title>
+<!--
+  시작 템플릿 (ttym canvas). 에이전트가 고쳐 쓰는 판. 구성: 지금 상태 · 정할 것 · 의견 · 기록 + 대화창.
+  - 정할 것: 항목마다 id, 버튼 묶음 하나. data-ttym-send = 입력칸에 초안(눌린 것 ✓ 표시·저장),
+    data-ttym-submit = 바로 보냄. 고른 것은 .ttym-state/index.html#picks.json
+  - <ttym-chat>: 대화창 자리. theme / font-size / accent 속성으로 모양을 정할 수 있다(없으면 이 페이지 색을 따른다)
+  - 자세한 건 ttym guide canvas
+-->
 <style>
-  :root { color-scheme: light dark; --bg: #fbfaf8; --tx: #1f1d1a; --dim: #6b665e; --line: #e4e0d8; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #17161a; --tx: #ece9e4; --dim: #9a958c; --line: #2c2a30; } }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--tx); font: 15px/1.6 -apple-system, "Apple SD Gothic Neo", "Pretendard", system-ui, sans-serif; }
-  .wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 38%); height: 100%; }
-  main { overflow: auto; padding: 32px 40px; }
-  h1 { font-size: 20px; margin: 0 0 8px; }
-  p { color: var(--dim); max-width: 60ch; }
-  ttym-chat { border-left: 1px solid var(--line); }
-  @media (max-width: 760px) { .wrap { grid-template-columns: 1fr; grid-template-rows: 1fr 55%; } ttym-chat { border-left: 0; border-top: 1px solid var(--line); } }
+  :root { color-scheme: light dark;
+    --bg: #faf9f6; --card: #ffffff; --tx: #1d1b18; --soft: #4a463f; --dim: #827c72; --line: #e6e2da; --acc: #2f5fd0; --warn: #b7791f; }
+  @media (prefers-color-scheme: dark) { :root {
+    --bg: #161518; --card: #1e1d21; --tx: #ece9e3; --soft: #c4beb4; --dim: #8f897f; --line: #2d2b31; --acc: #7aa2ff; --warn: #e0a64a; } }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--tx);
+    font: 14px/1.6 -apple-system, "Apple SD Gothic Neo", "Pretendard", system-ui, sans-serif; }
+  .wrap { display: grid; height: 100%; grid-template-rows: minmax(0, 1fr) minmax(320px, 58%); }
+  @media (min-width: 980px) { .wrap { grid-template-rows: none; grid-template-columns: minmax(0, 1fr) minmax(380px, 40%); } }
+  main { overflow: auto; padding: 22px 22px 40px; }
+  ttym-chat { border-top: 1px solid var(--line); }
+  @media (min-width: 980px) { ttym-chat { border-top: 0; border-left: 1px solid var(--line); } }
+  h1 { font-size: 18px; margin: 0 0 2px; }
+  .sub { color: var(--dim); font-size: 12.5px; margin: 0 0 18px; }
+  h2 { font-size: 13px; color: var(--dim); font-weight: 600; margin: 26px 0 10px; }
+  .state { display: grid; gap: 6px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+  .state div { display: flex; gap: 10px; }
+  .state b { flex: 0 0 72px; color: var(--dim); font-weight: 500; }
+  .item { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 8px; }
+  .item .top { display: flex; align-items: baseline; gap: 8px; }
+  .item .n { color: var(--dim); font: 12px ui-monospace, Menlo, monospace; }
+  .item h3 { font-size: 14px; margin: 0; flex: 1; }
+  .tag { font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--soft); white-space: nowrap; }
+  .tag.warn { color: var(--warn); }
+  .item p { margin: 6px 0 10px; color: var(--soft); font-size: 13px; }
+  .btns { display: flex; gap: 6px; flex-wrap: wrap; }
+  .btns button, form button { font: inherit; font-size: 12.5px; padding: 4px 11px; border-radius: 7px; cursor: pointer;
+    border: 1px solid var(--line); background: transparent; color: var(--tx); }
+  .btns button.go { border-color: color-mix(in srgb, var(--acc) 45%, transparent); color: var(--acc); }
+  form { display: grid; gap: 8px; }
+  textarea { font: inherit; font-size: 13px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--card); color: var(--tx); min-height: 64px; resize: vertical; }
+  form button { justify-self: start; }
+  .log li { color: var(--soft); font-size: 13px; margin: 2px 0; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <main>
-    <h1>빈 canvas</h1>
-    <p>에이전트가 이 폴더의 index.html을 고치면 이 자리가 바뀝니다. 대화는 오른쪽 칸(&lt;ttym-chat&gt;)에 있습니다.</p>
-  </main>
-  <ttym-chat></ttym-chat>
+<main>
+  <h1>제목</h1>
+  <p class="sub">이 판이 무엇을 위한 것인지 한 줄. 버튼은 입력칸에 초안만 넣고, 보내기는 직접 합니다.</p>
+
+  <section id="state">
+    <h2>지금 상태</h2>
+    <div class="state">
+      <div><b>무엇</b><span>지금 하고 있는 일</span></div>
+      <div><b>다음</b><span>다음에 할 일</span></div>
+    </div>
+  </section>
+
+  <section id="decide">
+    <h2>정할 것</h2>
+    <div class="item" id="d1">
+      <div class="top"><span class="n">1</span><h3>정할 것 하나</h3><span class="tag">태그</span></div>
+      <p>무엇을 왜 정해야 하는지. 고르면 입력칸에 그 답이 들어갑니다.</p>
+      <div class="btns"><button class="go" data-ttym-send="1은 하자">하자</button><button data-ttym-send="1은 나중에">나중에</button></div>
+    </div>
+  </section>
+
+  <section id="note">
+    <h2>그 밖에</h2>
+    <form data-ttym-form="의견">
+      <textarea name="의견" placeholder="자유롭게. 글을 드래그하면 '입력칸에 인용'도 됩니다."></textarea>
+      <button>입력칸에 넣기</button>
+    </form>
+  </section>
+
+  <section id="log">
+    <h2>기록</h2>
+    <ul class="log"><li>시작</li></ul>
+  </section>
+</main>
+<ttym-chat></ttym-chat>
 </div>
 </body>
 </html>
@@ -95,10 +161,11 @@ export const STARTER_INDEX = `<!doctype html>
  *                ttym:save {state}             kept in <dir>/.ttym-state/<file>.json, handed back on hello
  *                ttym:picks {picks}            which [data-ttym-send] is picked per group → <file>#picks.json
  *                ttym:undraft {text}           take a text back out of the draft (a pick undone or swapped)
+ *                ttym:submit {text}            send it now ([data-ttym-submit], ttym.submit) — not a draft
  *
  * What the page gets: `<ttym-chat>` holds its box; `[data-ttym-send]` puts its value (or its text) into the
  * input; `form[data-ttym-form]` puts its fields; selecting text offers to quote it with where it came from;
- * `window.ttym` = { send(text), save(state), state, file }.
+ * `window.ttym` = { send(text), submit(text), save(state), state, file }.
  */
 export const CANVAS_RUNTIME = `(() => {
   if (window.__ttymCanvas) return; window.__ttymCanvas = true;
@@ -110,10 +177,25 @@ export const CANVAS_RUNTIME = `(() => {
   css.textContent = 'ttym-chat{display:block;min-height:320px;min-width:0}'
     + '.ttym-quote{position:fixed;z-index:2147483647;font:13px/1 -apple-system,system-ui,sans-serif;padding:7px 10px;border-radius:8px;border:0;'
     + 'background:#2f2b26;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer}'
-    + '[data-ttym-send][data-ttym-picked]{outline:2px solid #2f6fe0 !important;outline-offset:1px}'
-    + '[data-ttym-send][data-ttym-picked]::before{content:"✓ "}';
+    + ':is([data-ttym-send],[data-ttym-submit])[data-ttym-picked]{outline:2px solid #2f6fe0 !important;outline-offset:1px}'
+    + ':is([data-ttym-send],[data-ttym-submit])[data-ttym-picked]::before{content:"✓ "}';
   (document.head || document.documentElement).appendChild(css);
 
+  // What the conversation should look like there: the page's own colours and type at that spot, unless the
+  // element says otherwise (theme="light|dark", font-size="13", accent="#2f5fd0", font="…").
+  const lookOf = (el) => {
+    const cs = getComputedStyle(el);
+    let bg = '';
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+      const c = getComputedStyle(n).backgroundColor;
+      // No regex here: this source sits in a template string, where a backslash would be eaten.
+      const clear = !c || c === 'transparent' || c.split(' ').join('').endsWith(',0)');
+      if (!clear) { bg = c; break; }
+    }
+    const attr = (k) => { const v = el.getAttribute(k); return v && v.trim() ? v.trim() : null; };
+    return { bg: bg || 'rgb(255, 255, 255)', color: cs.color, font: attr('font') || cs.fontFamily,
+      fontSize: attr('font-size'), theme: attr('theme'), accent: attr('accent') || cs.getPropertyValue('--ttym-accent').trim() || null };
+  };
   // How tall the content is, not the document: a page with height:100% or min-height:100vh is as tall as its frame,
   // and a card sized to that never shrinks. The lowest bottom edge of what the body holds, plus the body's margin.
   const contentHeight = () => {
@@ -134,7 +216,8 @@ export const CANVAS_RUNTIME = `(() => {
   // another in the group swaps the text in the draft; pressing the picked one again takes it back out. Kept per page
   // (<dir>/.ttym-state/<file>#picks.json) so a reload, or the agent rewriting the page, keeps the marks.
   let picks = {};
-  const textOf = (btn) => { const v = btn.getAttribute('data-ttym-send'); return v && v !== 'true' ? v : (btn.innerText || btn.textContent || '').trim(); };
+  const PICKABLE = '[data-ttym-send],[data-ttym-submit]';
+  const textOf = (btn) => { const v = btn.getAttribute('data-ttym-send') ?? btn.getAttribute('data-ttym-submit'); return v && v !== 'true' ? v : (btn.innerText || btn.textContent || '').trim(); };
   const groupOf = (btn) => btn.closest('[data-ttym-group]') || btn.parentElement || document.body;
   const groupKey = (g) => {
     const named = g.getAttribute && g.getAttribute('data-ttym-group');
@@ -142,11 +225,11 @@ export const CANVAS_RUNTIME = `(() => {
     const owner = g.closest('[id]');
     const scope = owner || document.body;
     const groups = [];
-    for (const b of Array.from(scope.querySelectorAll('[data-ttym-send]'))) { const gg = groupOf(b); if (!groups.includes(gg)) groups.push(gg); }
+    for (const b of Array.from(scope.querySelectorAll(PICKABLE))) { const gg = groupOf(b); if (!groups.includes(gg)) groups.push(gg); }
     return (owner ? owner.id : '') + ':' + groups.indexOf(g);
   };
   const applyPicks = () => {
-    for (const b of Array.from(document.querySelectorAll('[data-ttym-send]'))) {
+    for (const b of Array.from(document.querySelectorAll(PICKABLE))) {
       const on = picks[groupKey(groupOf(b))] === textOf(b);
       if (on !== b.hasAttribute('data-ttym-picked')) { if (on) b.setAttribute('data-ttym-picked', ''); else b.removeAttribute('data-ttym-picked'); }
       const pressed = on ? 'true' : 'false';
@@ -154,6 +237,7 @@ export const CANVAS_RUNTIME = `(() => {
     }
   };
   api.picks = () => Object.assign({}, picks);
+  api.submit = (t) => post({ type: 'ttym:submit', text: String(t) });
 
   let raf = 0;
   const report = () => {
@@ -161,7 +245,7 @@ export const CANVAS_RUNTIME = `(() => {
     applyPicks();
     const slots = Array.from(document.querySelectorAll('ttym-chat')).map((el, i) => {
       const r = el.getBoundingClientRect();
-      return { i, x: r.left, y: r.top, w: r.width, h: r.height };
+      return { i, x: r.left, y: r.top, w: r.width, h: r.height, look: lookOf(el) };
     });
     post({ type: 'ttym:slots', slots, vw: innerWidth, vh: innerHeight });
     post({ type: 'ttym:size', h: contentHeight() });
@@ -201,12 +285,16 @@ export const CANVAS_RUNTIME = `(() => {
   };
 
   document.addEventListener('click', (e) => {
-    const btn = e.target && e.target.closest && e.target.closest('[data-ttym-send]');
+    const btn = e.target && e.target.closest && e.target.closest(PICKABLE);
     if (!btn) return;
     e.preventDefault();
     const k = groupKey(groupOf(btn));
     const t = textOf(btn);
-    if (picks[k] === t) { delete picks[k]; post({ type: 'ttym:undraft', text: t }); }
+    if (btn.hasAttribute('data-ttym-submit')) {
+      // Sent at once, no draft: marked as what was sent; pressing again sends again.
+      picks[k] = t;
+      post({ type: 'ttym:submit', text: t });
+    } else if (picks[k] === t) { delete picks[k]; post({ type: 'ttym:undraft', text: t }); }
     else {
       if (picks[k]) post({ type: 'ttym:undraft', text: picks[k] });
       picks[k] = t;
