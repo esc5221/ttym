@@ -124,7 +124,12 @@ place (an earlier card too). Keep cards small; the page is for the big picture.
 
 What the person picks reaches your input box as a draft; they read it and send it.
 
-  <button data-ttym-send="2단계는 B안으로">B안</button>    puts that text (no value: the button's text)
+  <button data-ttym-send="2단계는 B안으로">B안</button>    puts that text (no value: the button's text) and marks the
+                                                         button picked (✓, [data-ttym-picked] to style it). One pick per
+                                                         group (the buttons' parent, or data-ttym-group="name"): picking
+                                                         another swaps the text in the draft; pressing it again undoes.
+                                                         Picks survive reloads and your rewrites of the page, and are in
+                                                         <dir>/.ttym-state/<file>#picks.json for you to read.
   <form data-ttym-form="설정"> <input name="port"> <button>보내기</button> </form>
                                                          puts "[설정]\nport: 7690"
   selecting text in a page offers "입력칸에 인용"           puts [file#id] "the text" — give sections

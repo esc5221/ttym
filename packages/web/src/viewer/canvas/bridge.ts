@@ -1,7 +1,7 @@
 import * as api from '@ttym/api';
 import type { ViewItem } from '@ttym/api';
 import { API_BASE } from '../../app-shared.js';
-import { handToComposer } from '../../reader/composerStore.js';
+import { handToComposer, takeFromComposer } from '../../reader/composerStore.js';
 import { viewUrl } from '../content.js';
 
 /**
@@ -33,11 +33,21 @@ export function bridgeFrames(box: HTMLElement, sid: number, item: ViewItem | nul
     switch (m.type) {
       case 'ttym:hello': {
         if (!item?.canvas) { reply({ type: 'ttym:here', state: null }); break; }
-        fetch(`${API_BASE}/api/sessions/${sid}/canvas/state?file=${encodeURIComponent(file || 'index.html')}`)
-          .then((r) => (r.ok ? r.json() : null)).catch(() => null)
-          .then((body) => reply({ type: 'ttym:here', state: body?.state ?? null, scrollY: scrolls.get(key) ?? 0 }));
+        const get = (f: string) => fetch(`${API_BASE}/api/sessions/${sid}/canvas/state?file=${encodeURIComponent(f)}`)
+          .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+        const page = file || 'index.html';
+        Promise.all([get(page), get(`${page}#picks`)])
+          .then(([body, picks]) => reply({ type: 'ttym:here', state: body?.state ?? null, picks: picks?.state ?? {}, scrollY: scrolls.get(key) ?? 0 }));
         break;
       }
+      case 'ttym:picks':
+        if (!item?.canvas) break;
+        fetch(`${API_BASE}/api/sessions/${sid}/canvas/state`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ file: `${file || 'index.html'}#picks`, state: m.picks ?? {} }),
+        }).catch(() => {});
+        break;
+      case 'ttym:undraft': if (typeof m.text === 'string') takeFromComposer(sid, m.text); break;
       case 'ttym:slots': handlers.onSlots?.(frame, Array.isArray(m.slots) ? (m.slots as Array<{ x: number; y: number; w: number; h: number }>) : []); break;
       case 'ttym:size': if (typeof m.h === 'number') handlers.onSize?.(frame, m.h); break;
       case 'ttym:scroll': if (typeof m.y === 'number') scrolls.set(key, m.y); break;

@@ -148,3 +148,10 @@ describe('watcher', () => {
     w.stop();
   });
 });
+
+describe('runtime source', () => {
+  it('parses as a script (what the page runs)', () => {
+    const m = /<script data-ttym-canvas>([\s\S]*)<\/script>/.exec(withRuntime('<p>x</p>'));
+    expect(() => new Function(m![1]!)).not.toThrow();
+  });
+});

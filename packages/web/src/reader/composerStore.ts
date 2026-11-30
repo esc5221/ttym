@@ -92,3 +92,13 @@ export function handToComposer(sid: number, text: string, typeIntoAgent: (text: 
   if (composerExtra(sid).mounted > 0) { updateComposer(sid, () => ({ insert: { seq: ++insertSeq, text } })); return; }
   void typeIntoAgent(text).catch(() => {});
 }
+
+/** Take a text handed in earlier back out of the draft (a pick undone or swapped). Only a draft the field owns; else nothing. */
+export function takeFromComposer(sid: number, text: string): void {
+  const s = composerState(sid);
+  if (!text || !s.draft) return;
+  const at = s.draft.lastIndexOf(text);
+  if (at < 0) return;
+  const next = (s.draft.slice(0, at) + s.draft.slice(at + text.length)).replace(/\n{2,}/g, '\n').replace(/^\s*\n|\n\s*$/g, '');
+  updateComposer(sid, () => ({ draft: next.trim() ? next : null }));
+}

@@ -87,12 +87,14 @@ export const STARTER_INDEX = `<!doctype html>
  * Runs inside every canvas page (a sandboxed frame, no same origin): it can only talk to the web app by
  * postMessage, and the web app checks that a message comes from one of its own frames.
  *
- *   page → app   ttym:hello {file}             once loaded; the app answers ttym:here {state, scrollY}
+ *   page → app   ttym:hello {file}             once loaded; the app answers ttym:here {state, picks, scrollY}
  *                ttym:slots {slots, vw, vh}    where each <ttym-chat> is, in the frame's viewport
  *                ttym:size {h}                 the document's height (a card sizes its frame to it)
  *                ttym:scroll {y}               to restore the position when the page is reloaded
  *                ttym:draft {text}             into the agent's input (not sent; the person sends)
  *                ttym:save {state}             kept in <dir>/.ttym-state/<file>.json, handed back on hello
+ *                ttym:picks {picks}            which [data-ttym-send] is picked per group → <file>#picks.json
+ *                ttym:undraft {text}           take a text back out of the draft (a pick undone or swapped)
  *
  * What the page gets: `<ttym-chat>` holds its box; `[data-ttym-send]` puts its value (or its text) into the
  * input; `form[data-ttym-form]` puts its fields; selecting text offers to quote it with where it came from;
@@ -107,7 +109,9 @@ export const CANVAS_RUNTIME = `(() => {
   const css = document.createElement('style');
   css.textContent = 'ttym-chat{display:block;min-height:320px;min-width:0}'
     + '.ttym-quote{position:fixed;z-index:2147483647;font:13px/1 -apple-system,system-ui,sans-serif;padding:7px 10px;border-radius:8px;border:0;'
-    + 'background:#2f2b26;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer}';
+    + 'background:#2f2b26;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer}'
+    + '[data-ttym-send][data-ttym-picked]{outline:2px solid #2f6fe0 !important;outline-offset:1px}'
+    + '[data-ttym-send][data-ttym-picked]::before{content:"✓ "}';
   (document.head || document.documentElement).appendChild(css);
 
   // How tall the content is, not the document: a page with height:100% or min-height:100vh is as tall as its frame,
@@ -126,9 +130,35 @@ export const CANVAS_RUNTIME = `(() => {
     const cs = getComputedStyle(b);
     return Math.ceil(bottom + (parseFloat(cs.paddingBottom) || 0) + (parseFloat(cs.marginBottom) || 0));
   };
+  // Picks: a [data-ttym-send] button pressed stays marked, one per group (data-ttym-group, else its parent). Picking
+  // another in the group swaps the text in the draft; pressing the picked one again takes it back out. Kept per page
+  // (<dir>/.ttym-state/<file>#picks.json) so a reload, or the agent rewriting the page, keeps the marks.
+  let picks = {};
+  const textOf = (btn) => { const v = btn.getAttribute('data-ttym-send'); return v && v !== 'true' ? v : (btn.innerText || btn.textContent || '').trim(); };
+  const groupOf = (btn) => btn.closest('[data-ttym-group]') || btn.parentElement || document.body;
+  const groupKey = (g) => {
+    const named = g.getAttribute && g.getAttribute('data-ttym-group');
+    if (named && named !== 'true') return named;
+    const owner = g.closest('[id]');
+    const scope = owner || document.body;
+    const groups = [];
+    for (const b of Array.from(scope.querySelectorAll('[data-ttym-send]'))) { const gg = groupOf(b); if (!groups.includes(gg)) groups.push(gg); }
+    return (owner ? owner.id : '') + ':' + groups.indexOf(g);
+  };
+  const applyPicks = () => {
+    for (const b of Array.from(document.querySelectorAll('[data-ttym-send]'))) {
+      const on = picks[groupKey(groupOf(b))] === textOf(b);
+      if (on !== b.hasAttribute('data-ttym-picked')) { if (on) b.setAttribute('data-ttym-picked', ''); else b.removeAttribute('data-ttym-picked'); }
+      const pressed = on ? 'true' : 'false';
+      if (b.getAttribute('aria-pressed') !== pressed) b.setAttribute('aria-pressed', pressed);
+    }
+  };
+  api.picks = () => Object.assign({}, picks);
+
   let raf = 0;
   const report = () => {
     raf = 0;
+    applyPicks();
     const slots = Array.from(document.querySelectorAll('ttym-chat')).map((el, i) => {
       const r = el.getBoundingClientRect();
       return { i, x: r.left, y: r.top, w: r.width, h: r.height };
@@ -153,6 +183,8 @@ export const CANVAS_RUNTIME = `(() => {
     const m = e.data || {};
     if (m.type !== 'ttym:here') return;
     api.state = m.state === undefined ? null : m.state;
+    picks = m.picks && typeof m.picks === 'object' ? m.picks : {};
+    applyPicks();
     if (typeof m.scrollY === 'number' && m.scrollY > 0) scrollTo(0, m.scrollY);
     try { dispatchEvent(new CustomEvent('ttym:ready', { detail: { state: api.state } })); } catch (e) {}
   });
@@ -172,8 +204,16 @@ export const CANVAS_RUNTIME = `(() => {
     const btn = e.target && e.target.closest && e.target.closest('[data-ttym-send]');
     if (!btn) return;
     e.preventDefault();
-    const v = btn.getAttribute('data-ttym-send');
-    api.send(v && v !== 'true' ? v : (btn.innerText || btn.textContent || '').trim());
+    const k = groupKey(groupOf(btn));
+    const t = textOf(btn);
+    if (picks[k] === t) { delete picks[k]; post({ type: 'ttym:undraft', text: t }); }
+    else {
+      if (picks[k]) post({ type: 'ttym:undraft', text: picks[k] });
+      picks[k] = t;
+      api.send(t);
+    }
+    applyPicks();
+    post({ type: 'ttym:picks', file, picks });
   });
   document.addEventListener('submit', (e) => {
     const form = e.target;
