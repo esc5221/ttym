@@ -584,6 +584,10 @@ export class AgentSleeper {
     if (typeof agentSessionId !== 'string' || !agentSessionId) return { ok: false, error: `no ${agent.kind} session id to resume from` };
     const busy = await this.whyBusy(agent, table, session, meta);
     if (busy) return { ok: false, error: busy };
+    // The first Ctrl-C clears the prompt, and nothing keeps what was in it: a prompt written during a long turn and
+    // left unsent was wiped by an idle sleep (prod %1783, 2026-11-30). restart() already refused this; sleep did not.
+    const typed = composerText(session.screenTail(session.rows), agent.kind);
+    if (typed) return { ok: false, error: `unsent text in the prompt (${typed.slice(0, 30)})` };
 
     this.inFlight.add(id);
     let settled: ((gone: boolean) => void) | null = null;
@@ -760,7 +764,6 @@ export class AgentSleeper {
     if (!agent) return { ok: false, error: 'no agent process under this pane' };
     const typed = composerText(session.screenTail(session.rows), agent.kind);
     if (typed === null) return { ok: false, error: 'no prompt line on screen (a dialog, a menu, bash mode?)' };
-    if (typed) return { ok: false, error: `unsent text in the prompt (${typed.slice(0, 30)})` };
     const sinceInput = this.now() - session.lastInputAt;
     if (session.lastInputAt && sinceInput < RESTART_QUIET_MS) return { ok: false, error: `in use (typed ${Math.round(sinceInput / 1000)}s ago)` };
 

@@ -167,6 +167,16 @@ describe('sleep', () => {
   let h: ReturnType<typeof harness>;
   afterEach(() => h.cleanup());
 
+  it('refuses a prompt written but not sent — the first Ctrl-C would wipe it (prod %1783, 2026-11-30)', async () => {
+    h = harness();
+    const R = '─'.repeat(40);
+    h.session.tail = [[{ t: R }], [{ t: '❯ 최종 dev2에 지금 한번 배포해보자. 그리고' }], [{ t: '  /gpai-qa 제대로 돌리고' }], [{ t: R }]];
+    const r = await h.sleeper.sleep(1, 'manual');                 // idle and pressure sleeps take the same path after their own checks
+    expect(r).toMatchObject({ ok: false, error: expect.stringMatching(/^unsent text in the prompt \(최종 dev2에/) });
+    expect(h.session.raw).toEqual([]);                             // no Ctrl-C went in
+    expect(h.session.isFrozen).toBe(false);
+  });
+
   it('freezes the screen, then Ctrl-C three times, and records the state once the process is gone', async () => {
     let alive = true;
     h = harness({ procs: () => (alive ? [claudeProc(256 * 1048576)] : []) });
