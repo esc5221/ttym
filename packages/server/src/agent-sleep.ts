@@ -25,6 +25,7 @@
  * question — the agent is a child (or grandchild, via `ttym agent resume`)
  * of the pane's shell.
  */
+import { unvis } from './proc-argv.js';
 import { readFile, writeFile, unlink } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { dedupeFlags, type ScreenRun } from '@ttym/protocol';
@@ -42,6 +43,8 @@ export interface SleepState {
   reason: 'idle' | 'manual';
   /** The flags the agent was running with (from its argv), passed again on resume. */
   args?: string[];
+  /** `args` came from the process's own argument vector (proc-argv.ts), word for word; absent: rebuilt from the `ps` line. */
+  argsExact?: boolean;
   error?: string;
   /** Bytes of input waiting to be written once awake (waking only). */
   queued?: number;
@@ -94,6 +97,8 @@ export interface SleeperDeps {
   };
   hasPendingInteraction(sessionId: number): boolean;
   listProcesses(): Promise<ProcInfo[]>;
+  /** A process's own argument vector (proc-argv.ts readArgv), or null. Without it the flags are rebuilt from the `ps` line. */
+  readArgv?(pid: number): Promise<string[] | null>;
   /**
    * The same list, possibly a moment old (psProcessesCached). Only the idle sweep reads it: it decides
    * about many panes at once and nothing it does depends on the last second. waitGone/waitReady and
@@ -283,11 +288,14 @@ export function rejoinSplitWords(words: readonly string[]): string[] {
 }
 
 function opensValue(word: string): boolean {
+  // `--flag={…}` from the `=` on, or a JSON value that is a word of its own (`--settings {"…`) from its start.
+  // Only a word that starts like JSON (`{"`, `[{`, `["`, `[[`): a plain `[x` is never glued to what follows.
   const eq = word.indexOf('=');
-  if (eq < 1) return false;
+  const start = /^(\{"|\[[{["])/.test(word) ? 0 : eq >= 1 ? eq + 1 : -1;
+  if (start < 0) return false;
   let depth = 0;
   let quoted = false;
-  for (let i = eq + 1; i < word.length; i++) {
+  for (let i = start; i < word.length; i++) {
     const c = word[i]!;
     if (quoted) {
       if (c === '\\') i++;
@@ -299,8 +307,18 @@ function opensValue(word: string): boolean {
   return quoted || depth > 0;
 }
 
+/**
+ * The flags of a `ps` command line (argv[0] first). That line has lost where one word ended and the next began, and
+ * macOS printed its non-ASCII bytes in vis(3) form: the words are split at whitespace, decoded, and the pieces of a
+ * value that held spaces (`key=value with spaces`, `{…}`) joined again. Only when the vector itself could not be read.
+ */
 export function resumeArgsFrom(command: string): string[] {
-  const tokens = rejoinSplitWords(command.trim().split(/\s+/).slice(1));
+  return resumeArgsFromWords(rejoinSplitWords(unvis(command).trim().split(/\s+/).slice(1)));
+}
+
+/** The flags to resume with, from the agent's own words after argv[0] (the session to resume and one-off flags dropped). */
+export function resumeArgsFromWords(words: readonly string[]): string[] {
+  const tokens = [...words];
   // Codex names the session as a subcommand: `codex resume <id> …` / `codex fork <id> …`. Drop both.
   if (tokens[0] === 'resume' || tokens[0] === 'fork') { tokens.shift(); if (tokens[0] && !tokens[0].startsWith('-')) tokens.shift(); }
   const out: string[] = [];
@@ -628,7 +646,10 @@ export class AgentSleeper {
     this.inFlight.add(id);
     let settled: ((gone: boolean) => void) | null = null;
     try {
-      const state: SleepState = { state: 'sleeping', since: this.now(), agent: agent.kind, agentSessionId, rssBefore: agent.rss, reason, args: resumeArgsFrom(agent.command) };
+      // the agent's own argument vector when it can be read: a value with spaces (`--settings '{…}'`) stays one word
+      const argv = await this.deps.readArgv?.(agent.pid).catch(() => null) ?? null;
+      const args = argv && argv.length > 0 ? resumeArgsFromWords(argv.slice(1)) : resumeArgsFrom(agent.command);
+      const state: SleepState = { state: 'sleeping', since: this.now(), agent: agent.kind, agentSessionId, rssBefore: agent.rss, reason, args, ...(argv ? { argsExact: true } : {}) };
       // Freeze first: nothing that follows (Ctrl-C notices, the shell prompt) reaches a viewer.
       const snapshot = session.viewerSnapshot();
       session.freeze(snapshot);
@@ -718,9 +739,11 @@ export class AgentSleeper {
       l.wakeStartedAt = this.now(); // 'ready in Ns' 는 줄 선 시간을 빼고 잰다
       session.writeRaw(Buffer.from([0x15]));
       await this.delay(100);
-      // Run stored args through resumeArgsFrom again: a pane that went to sleep before it rejoined split values and
-      // dropped a trailing `resume <id>` gets a clean line too (those args were whitespace words, so the join is lossless).
-      const stored = l.state.args?.length ? resumeArgsFrom(['_', ...l.state.args].join(' ')) : [];
+      // Exact words are used as they are (only filtered again). Words rebuilt from a `ps` line go through resumeArgsFrom
+      // again: a pane that went to sleep before it rejoined split values and dropped a trailing `resume <id>` gets a clean
+      // line too (those were whitespace words, so the join is lossless).
+      const stored = !l.state.args?.length ? []
+        : l.state.argsExact ? resumeArgsFromWords(l.state.args) : resumeArgsFrom(['_', ...l.state.args].join(' '));
       const extra = [...KINDS[l.state.agent].resumeExtra, ...stored].map(shellQuote).join(' ');
       session.writeRaw(Buffer.from(`PORT=${this.deps.port} ttym agent resume ${l.state.agent}${extra ? ' ' + extra : ''}\r`));
       ready = await this.waitReady(id, session);

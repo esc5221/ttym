@@ -46,7 +46,7 @@ class FakeSession {
   output() { this.lastOutputAt = Date.now(); }
 }
 
-function harness(opts: { procs?: () => ProcInfo[]; meta?: Record<string, unknown>; pending?: boolean; config?: Record<string, string>; status?: AgentStatusFile | null; pressureHigh?: () => boolean } = {}) {
+function harness(opts: { procs?: () => ProcInfo[]; meta?: Record<string, unknown>; pending?: boolean; config?: Record<string, string>; status?: AgentStatusFile | null; pressureHigh?: () => boolean; readArgv?: (pid: number) => Promise<string[] | null> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ttym-sleep-'));
   const session = new FakeSession(1);
   const metas = new Map<number, Record<string, unknown>>([[1, { claudeLastSessionId: 'abc-123', ...(opts.meta ?? {}) }]]);
@@ -64,6 +64,7 @@ function harness(opts: { procs?: () => ProcInfo[]; meta?: Record<string, unknown
     hasPendingInteraction: () => opts.pending === true,
     pressureHigh: opts.pressureHigh,
     listProcesses: async () => procs(),
+    ...(opts.readArgv ? { readArgv: opts.readArgv } : {}),
     agentStatus: async () => opts.status ?? null,
     kill: (pid, signal) => killed.push({ pid, signal }),
     onState: (id, sleep) => events.push({ id, sleep }),
@@ -135,6 +136,12 @@ describe('helpers', () => {
     expect(resumeArgsFrom('codex resume 01a0-9f --dangerously-bypass-approvals-and-sandbox')).toEqual(['--dangerously-bypass-approvals-and-sandbox']);
     expect(resumeArgsFrom('codex resume --last')).toEqual([]);
     expect(resumeArgsFrom('codex -c model="o3" --full-auto')).toEqual(['-c', 'model="o3"', '--full-auto']);
+  });
+
+  it('a --settings JSON that ps split on its spaces, with macOS ps vis bytes, comes back as one argument', () => {
+    // what `ps -o command=` printed for `claude --settings '{"label":"GPT-6.2 Sol (Codex)","d":"a · b"}' --model fable`
+    expect(resumeArgsFrom('claude --dangerously-skip-permissions --settings {"label":"GPT-6.2 Sol (Codex)","d":"a M-BM-7 b"} --model fable'))
+      .toEqual(['--dangerously-skip-permissions', '--settings', '{"label":"GPT-6.2 Sol (Codex)","d":"a · b"}', '--model', 'fable']);
   });
 
   it('a -c value that ps split on its spaces comes back as one argument', () => {
@@ -317,6 +324,26 @@ describe('sleep', () => {
     h.session.write(Buffer.from('x'));
     await tick(5);
     expect(h.session.raw[1]).toBe('PORT=7692 ttym agent resume codex -c check_for_update_on_startup=false --dangerously-bypass-approvals-and-sandbox\r');
+  });
+
+  it("keeps the agent's own words when they can be read: a --settings value with spaces is typed back as one quoted word", async () => {
+    let alive = true;
+    const settings = `{"modelPicker":{"options":[{"label":"GPT-6.2 Sol (Codex)","description":"Codex through ccx · 500k context"}]}}`
+    const argv = ['claude', '--resume', 'old-id', '--dangerously-skip-permissions', '--settings', settings, '--model', 'fable'];
+    h = harness({
+      status: { status: 'idle' },
+      procs: () => (alive ? [{ ...claudeProc(), command: argv.join(' ') }] : []),
+      readArgv: async (pid) => (pid === AGENT ? argv : null),
+    });
+    let presses = 0;
+    h.session.writeRaw = (d) => { h.session.raw.push(d.toString('latin1')); if (d.toString('latin1') === '\x03' && ++presses === 2) alive = false; };
+    expect(await h.sleeper.sleep(1, 'manual')).toEqual({ ok: true });
+    expect(h.meta().agentSleep).toMatchObject({ argsExact: true, args: ['--dangerously-skip-permissions', '--settings', settings, '--model', 'fable'] });
+    h.session.raw = [];
+    h.session.write(Buffer.from('x'));
+    await tick(5);
+    const line = Buffer.from(h.session.raw[1]!, 'latin1').toString('utf8');
+    expect(line).toBe(`PORT=7692 ttym agent resume claude --dangerously-skip-permissions --settings '${settings}' --model fable\r`);
   });
 });
 

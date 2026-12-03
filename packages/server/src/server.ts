@@ -1,3 +1,4 @@
+import { readArgv } from './proc-argv.js';
 import { createServer as createHttpServer, IncomingMessage, ServerResponse } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
@@ -2716,6 +2717,7 @@ export async function createServer(port: number): Promise<TtymServer> {
     },
     hasPendingInteraction: (id) => interactions.hasPending(id),
     listProcesses: psProcesses,
+    readArgv,
     recentProcesses: psProcessesCached,
     agentStatus: readAgentStatus,
     kill: (pid, signal) => { try { process.kill(pid, signal); } catch {} },
