@@ -558,6 +558,29 @@ export class AgentSleeper {
   stop(): void { if (this.timer) { clearInterval(this.timer); this.timer = null; } }
 
   stateOf(id: number): SleepState | null { return this.live.get(id)?.state ?? null; }
+
+  /**
+   * The agent of a pane, for copying it elsewhere (`ttym agent fork`): which kind, which conversation, and the flags it
+   * runs with (its own argument vector when it can be read; a sleeping pane's stored flags). null when the pane has no
+   * agent conversation, running or asleep.
+   */
+  async describeAgent(id: number): Promise<{ kind: AgentKind; conversation: string; args: string[]; argsExact: boolean; running: boolean; sleeping: boolean } | null> {
+    const session = this.deps.sessions.get(id);
+    if (!session) return null;
+    const meta = await this.deps.sessions.getMeta(id);
+    const asleep = this.live.get(id)?.state;
+    if (asleep && asleep.state !== 'failed') {
+      return { kind: asleep.agent, conversation: asleep.agentSessionId, args: asleep.args ?? [], argsExact: Boolean(asleep.argsExact), running: false, sleeping: true };
+    }
+    const agent = findAgentProcess(await this.deps.listProcesses(), session.childPid);
+    if (!agent) return null;
+    const k = KINDS[agent.kind];
+    const conversation = (meta[k.idKey] ?? meta[k.lastKey]) as string | null | undefined;
+    if (typeof conversation !== 'string' || !conversation) return null;
+    const argv = await this.deps.readArgv?.(agent.pid).catch(() => null) ?? null;
+    const args = argv && argv.length > 0 ? resumeArgsFromWords(argv.slice(1)) : resumeArgsFrom(agent.command);
+    return { kind: agent.kind, conversation, args, argsExact: Boolean(argv), running: true, sleeping: false };
+  }
   isGated(id: number): boolean { return this.live.has(id) && this.live.get(id)!.state.state !== 'failed'; }
 
   /** Everything a status view needs. */

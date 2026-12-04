@@ -118,6 +118,15 @@ export function buildResumeArgs(options) {
 }
 
 
+/** The name a Claude conversation was given (/rename): the last customTitle in its transcript, or null. */
+function claudeTitleOf(path: string): string | null {
+  try {
+    const text = readFileSync(path, 'utf8');
+    const all = [...text.matchAll(/"customTitle":"((?:[^"\\]|\\.)*)"/g)];
+    return all.length ? JSON.parse(`"${all[all.length - 1]![1]}"`) : null;
+  } catch { return null; }
+}
+
 function shellWord(arg: string): string {
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
 }
@@ -480,6 +489,120 @@ export async function cmdAgent() {
     return;
   }
 
+  // ── fork <addr | conversation-id> ──
+  // 같은 대화를 새 세션 id로 갈라 새 pane에서 잇는다. 원본은 그대로 돈다(adopt와 달리 거절하지 않는다 — 기록을 복사하므로).
+  // pane 주소를 주면 서버가 그 pane의 대화와 실제 실행 플래그를 알려 준다(GET /api/sessions/:id/agent).
+  // 새 workspace(--to)는 원본 workspace의 stream으로 만들고 바로 오른쪽에 둔다 — stream이 없으면 웹이 미분류로 따로 그린다.
+  // Claude는 새 id가 잡히면 /rename으로 이름을 붙인다: 메시지 없는 fork는 transcript가 안 써져서, 재웠다 깨우면 대화를 못 찾는다(F-3).
+  if (action === 'fork') {
+    const src = process.argv[4];
+    const args = process.argv.slice(5);
+    if (!src || src.startsWith('-')) {
+      console.error('usage: ttym agent fork <ws:name | %id | conversation-id> [--to <workspace>] [--after <workspace>] [--stream <name>] [--name <member>] [--title <name>]');
+      console.error('  a copy of that conversation under a new id, in a new pane of its folder; the original keeps running');
+      process.exit(EXIT.USAGE);
+    }
+    const port = getPort();
+    await ensureCompatibleServer(port);
+    const workspaces = await listWorkspaces(port);
+    let kind: 'claude' | 'codex' | null = null;
+    let conversation = '';
+    let flags: string[] = [];
+    let srcWs: any = null;
+    let srcLabel = src;
+    if (src.startsWith('%') || src.startsWith('#') || src.includes(':')) {
+      const a = await resolveAddress(port, src);
+      srcLabel = a.label;
+      const info = await fetchJson(port, `/api/sessions/${a.sessionId}/agent`).catch(() => null);
+      if (!info || info.error || !info.conversation) {
+        console.error(`no Claude Code or Codex conversation in ${a.label}${info?.error ? ` (${info.error})` : ''}`);
+        process.exit(EXIT.NOT_FOUND);
+      }
+      kind = info.kind; conversation = info.conversation; flags = Array.isArray(info.args) ? info.args : [];
+      srcWs = findWorkspaceBySessionId(workspaces, a.sessionId);
+    } else {
+      conversation = src;
+    }
+    const conv = findConversation(conversation, kind ?? undefined);
+    if (!conv) {
+      console.error(`no Claude Code or Codex conversation with id ${conversation} (its transcript is not on this machine)`);
+      process.exit(EXIT.NOT_FOUND);
+    }
+    kind = conv.kind;
+
+    // where: an existing workspace, a new one (same stream as the source, right after it), or the source's own
+    const to = readOption(args, '--to');
+    let workspace: any;
+    let createdWs = false;
+    if (to) {
+      const found = workspaces.find((w) => w.name === to || w.id === to);
+      if (found) workspace = await resolveWorkspace(port, found.id);
+      else {
+        const stream = readOption(args, '--stream') ?? srcWs?.map?.stream ?? null;
+        workspace = await fetchPost(port, '/api/workspaces', { id: randomUUID().slice(0, 8), name: to, layout: { type: 'pane', sessionId: 0 }, members: [], ...(stream ? { map: { stream } } : {}) });
+        if (workspace?.error) { console.error(`could not create workspace ${to}: ${workspace.error}`); process.exit(EXIT.FAIL); }
+        createdWs = true;
+      }
+    } else {
+      workspace = srcWs ? await resolveWorkspace(port, srcWs.id) : process.env.TTYM_SESSION_ID ? await resolveCurrentWorkspace(port) : await ensureDefaultWorkspace(port);
+    }
+    const after = readOption(args, '--after') ?? (createdWs && srcWs ? srcWs.id : null);
+    if (after) {
+      const list = await listWorkspaces(port);
+      const anchor = list.find((w) => w.id === after || w.name === after);
+      if (!anchor) console.error(`  --after ${after}: no such workspace; left where it is`);
+      else if (anchor.id !== workspace.id) {
+        const ids = list.map((w) => w.id).filter((id) => id !== workspace.id);
+        ids.splice(ids.indexOf(anchor.id) + 1, 0, workspace.id);
+        await fetchPatch(port, '/api/workspaces/order', { ids });
+        // the web draws tabs by stream: next to the anchor only when it is in the anchor's stream
+        if ((anchor.map?.stream ?? null) !== (workspace.map?.stream ?? null) && anchor.map?.stream) {
+          await fetchPatch(port, `/api/workspaces/${encodeURIComponent(workspace.id)}`, { map: { ...(workspace.map || {}), stream: anchor.map.stream } });
+        }
+      }
+    }
+
+    const cfg = AGENTS[kind];
+    let configFlags = '';
+    try { configFlags = (await fetchJson(port, '/api/config'))?.values?.[cfg.resumeFlagsConfig] || ''; } catch {}
+    const baseArgs = kind === 'claude' ? ['claude', '--resume', conv.id, '--fork-session'] : ['codex', 'fork', conv.id];
+    const command = buildResumeArgs({ baseArgs, config: configFlags, env: process.env[cfg.resumeFlagsEnv] || '', extra: flags });
+    const envPrefix = Object.entries(('resumeEnv' in cfg ? cfg.resumeEnv : {}) as Record<string, string>).map(([k, v]) => `${k}=${v}`);
+    const line = [...envPrefix, ...command].map(shellWord).join(' ');
+    const { member, session } = await createWorkspaceMember(port, workspace, {
+      name: readOption(args, '--name') || undefined,
+      role: 'agent',
+      cwd: conv.cwd && existsSync(conv.cwd) ? conv.cwd : undefined,
+      cols: 170, rows: 50,
+    });
+    await fetchPost(port, `/api/sessions/${session.id}/send`, { data: `${line}\n` });
+    const addr = `${workspace.name}:${member.name}`;
+
+    // Claude: wait for the new id, then name it — that writes the transcript (F-3) and tells the two apart
+    let newId: string | null = null;
+    let title: string | null = null;
+    if (kind === 'claude') {
+      const deadline = Date.now() + 60_000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 1000));
+        const meta = await fetchJson(port, `/api/sessions/${session.id}/meta`).catch(() => null);
+        const id = meta?.[cfg.metaKey];
+        if (typeof id === 'string' && id && id !== conv.id) { newId = id; break; }
+      }
+      if (newId) {
+        title = readOption(args, '--title') || `${claudeTitleOf(conv.path) || conv.id.slice(0, 8)}-fork`;
+        await new Promise((r) => setTimeout(r, 1500)); // the input box is drawn a moment after SessionStart
+        await fetchPost(port, `/api/sessions/${session.id}/send`, { data: `/rename ${title}`, submit: 'cr' });
+      }
+    }
+    if (hasFlag('--json')) return printOutput({ member: addr, sessionId: session.id, kind, from: conv.id, conversation: newId, title, workspace: workspace.name, createdWorkspace: createdWs, command: line }, true);
+    console.log(`forked ${kind} ${conv.id} from ${srcLabel} into ${addr} (%${session.id})${createdWs ? ` — new workspace ${workspace.name}${after ? ', placed after the source' : ''}` : ''}`);
+    if (newId) console.log(`  new conversation ${newId}${title ? `, named ${title}` : ''}`);
+    else if (kind === 'claude') console.log('  the new conversation id did not show within 60 s: send it a message before it can be put to sleep');
+    console.log(`  ${line}`);
+    return;
+  }
+
   // ── usage ──
   console.log('usage: ttym agent <command>');
   console.log('');
@@ -495,6 +618,10 @@ export async function cmdAgent() {
   console.log('                        config keys. TTYM_CLAUDE_RESUME_FLAGS /');
   console.log('                        TTYM_CODEX_RESUME_FLAGS override them for one shell.');
   console.log('  info [session-id]     Show linked agent sessions');
+  console.log('  fork <ws:name | %id | conversation-id> [--to ws] [--after ws] [--stream s] [--name n] [--title t]');
+  console.log('                        A copy of a conversation under a new id in a new pane of its folder, with the');
+  console.log('                        flags it runs with; the original keeps running. --to a new workspace creates it');
+  console.log('                        in the source\'s stream right after it. Claude forks are named (/rename).');
   console.log('  adopt <conversation-id> [--name n] [--to ws] [--force]');
   console.log('                        Bring a Claude Code or Codex conversation that ran elsewhere into a new');
   console.log('                        pane (its folder, resumed). Refuses while that conversation still runs.');

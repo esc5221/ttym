@@ -162,6 +162,30 @@ and names the pid — two copies of one conversation split its history.
 Look before you spawn. The session you need may already exist, and a second
 agent in the same repository will fight the first one over the same files.
 
+## Branching a conversation
+
+To try another direction from the same point, or to give a side task to an
+agent that already has the context, fork instead of re-explaining:
+
+```sh
+ttym agent fork idc:term-1945 --to idc-3        # new workspace next to idc, same stream
+ttym agent fork %1945 --name probe              # another pane in the source's workspace
+```
+
+The fork is a copy under a new conversation id, started in the source's folder
+with the flags the source runs with; the source keeps running untouched. Claude
+forks are renamed `<title>-fork`, which also writes the transcript: a fork with
+no message yet could not be resumed after a sleep. Do not fork by hand with
+`claude --resume <id> --fork-session` unless you also send it a first message.
+
+## A page instead of a terminal (canvas)
+
+When the person should see or choose things rather than read scrollback (a
+status board, options to pick, a form), turn the pane into a page you write:
+`ttym canvas <dir>` shows `<dir>/index.html` with the conversation inside it,
+and `ttym canvas --off` goes back. What the page can do and how clicks come
+back to you is in `ttym guide canvas`; read it before writing the page.
+
 ## Orchestrating many sessions
 
 When the user wants the picture across all their sessions — what is running,

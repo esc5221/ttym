@@ -89,6 +89,16 @@ members can run in parallel; each finishes on its own.
   reason "failed" with interaction.interrupted set means the turn was cut off;
   its reason is "error" (API error, connection lost — message says which) or
   "interrupted" (Esc or a denied prompt). Hand the work over again.
+
+## A second agent with the same context
+
+  ttym agent fork <ws:name | %id | conversation-id> [--to <ws>] [--after <ws>] [--name <member>] [--title <name>]
+
+A copy of that conversation under a new id, in a new pane of its folder, started with the flags the original runs
+with. The original is not touched and keeps running. Use it to try another direction from the same point, or to
+hand a side task to an agent that already knows the context. --to a workspace that does not exist creates it in
+the source's stream, right after the source. A Claude fork is named <title>-fork, which also writes its
+transcript (a fork without a message cannot be woken after a sleep).
 `;
 
 const CANVAS = `# ttym canvas: a page you write, with the conversation inside it

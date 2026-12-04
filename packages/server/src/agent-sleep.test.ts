@@ -347,6 +347,28 @@ describe('sleep', () => {
   });
 });
 
+describe('describeAgent (ttym agent fork)', () => {
+  let h: ReturnType<typeof harness>;
+  afterEach(() => h.cleanup());
+
+  it("names a running agent's conversation and its exact flags, then a sleeping one's stored flags", async () => {
+    let alive = true;
+    const argv = ['claude', '--resume', 'abc-123', '--dangerously-skip-permissions', '--settings', '{"a":"x y"}'];
+    h = harness({ status: { status: 'idle' }, procs: () => (alive ? [{ ...claudeProc(), command: argv.join(' ') }] : []), readArgv: async () => argv });
+    expect(await h.sleeper.describeAgent(1)).toEqual({ kind: 'claude', conversation: 'abc-123', args: ['--dangerously-skip-permissions', '--settings', '{"a":"x y"}'], argsExact: true, running: true, sleeping: false });
+    let presses = 0;
+    h.session.writeRaw = (d) => { h.session.raw.push(d.toString('latin1')); if (d.toString('latin1') === '\x03' && ++presses === 2) alive = false; };
+    expect(await h.sleeper.sleep(1, 'manual')).toEqual({ ok: true });
+    expect(await h.sleeper.describeAgent(1)).toMatchObject({ kind: 'claude', conversation: 'abc-123', args: ['--dangerously-skip-permissions', '--settings', '{"a":"x y"}'], running: false, sleeping: true });
+  });
+
+  it('null for a pane without an agent conversation', async () => {
+    h = harness({ procs: () => [] });
+    expect(await h.sleeper.describeAgent(1)).toBeNull();
+    expect(await h.sleeper.describeAgent(99)).toBeNull();
+  });
+});
+
 describe('wake', () => {
   let h: ReturnType<typeof harness>;
   afterEach(() => h.cleanup());

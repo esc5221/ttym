@@ -1025,6 +1025,17 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
   }
 
   // GET /api/sessions/:id/meta
+  // GET /api/sessions/:id/agent — the pane's agent conversation and the flags it runs with (ttym agent fork)
+  const agentMatch = path.match(/^\/api\/sessions\/(\d+)\/agent$/);
+  if (agentMatch && req.method === 'GET') {
+    const id = parseInt(agentMatch[1], 10);
+    if (!manager.get(id)) { json(404, { error: 'not found' }); return true; }
+    (sleeper ? sleeper.describeAgent(id) : Promise.resolve(null))
+      .then((agent) => (agent ? json(200, agent) : json(404, { error: 'no agent conversation in this pane' })))
+      .catch((e) => json(500, { error: String((e as Error).message) }));
+    return true;
+  }
+
   const metaMatch = path.match(/^\/api\/sessions\/(\d+)\/meta$/);
   if (metaMatch) {
     const id = parseInt(metaMatch[1], 10);
