@@ -336,13 +336,13 @@ function AgentsSection({ onPatchConfig }: { onPatchConfig: Props['onPatchConfig'
     );
   }
 
-  /** Config `reader-markup`: on unless written "off". Read at a Claude session's start, so it reaches sessions started after the change. */
+  /** Config `reader-markup`: off unless written "on". Read at a Claude session's start, so it reaches sessions started after the change. */
   function ReaderMarkupField({ onPatchConfig }: { onPatchConfig: Props['onPatchConfig'] }) {
     const [value, setValue] = useState<string | null>(null);
     useEffect(() => {
       void fetch(`${API_BASE}/api/config`).then((r) => r.json()).then(({ values }) => setValue(values['reader-markup'] ?? '')).catch(() => setValue(''));
     }, []);
-    const off = value !== null && /^(off|never|no|0|false)$/i.test(value.trim());
+    const on = value !== null && /^(on|yes|1|true|always)$/i.test(value.trim());
     return (
       <Field
         label="reader markup"
@@ -350,8 +350,8 @@ function AgentsSection({ onPatchConfig }: { onPatchConfig: Props['onPatchConfig'
       >
         <Segmented
           options={['on', 'off'] as const}
-          value={off ? 'off' : 'on'}
-          onChange={(v) => { setValue(v); onPatchConfig({ 'reader-markup': v === 'off' ? 'off' : null }); }}
+          value={on ? 'on' : 'off'}
+          onChange={(v) => { setValue(v); onPatchConfig({ 'reader-markup': v === 'on' ? 'on' : null }); }}
         />
       </Field>
     );

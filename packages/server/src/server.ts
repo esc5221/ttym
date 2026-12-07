@@ -628,8 +628,8 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
     return true;
   }
 
-  // GET /api/internal/reader-markup — what the Claude SessionStart hook prints as context. Empty when
-  // config `reader-markup` is off. Served here, not read from the CLI, so a hook never depends on
+  // GET /api/internal/reader-markup — what the Claude SessionStart hook prints as context. Empty unless
+  // config `reader-markup` is on (off by default). Served here, not read from the CLI, so a hook never depends on
   // which `ttym` is on PATH (same reason the other hooks speak HTTP).
   if (path === '/api/internal/reader-markup' && req.method === 'GET') {
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });

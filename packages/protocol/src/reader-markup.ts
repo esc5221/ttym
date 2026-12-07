@@ -35,8 +35,9 @@ export const READER_MARKUP_GUIDE = `# 답변 마크업 (ttym reader)
 규칙: 색은 상태만 뜻한다. 한 블록에 항목 5개를 넘기지 않는다. 칸 하나는 한 문장이다(길면 블록 밖 문단으로 뺀다). 칸 수는 summary·flow·stats·tree·timeline·layers 2칸, decide 3칸, board 4칸까지다. 단계에 번호를 직접 붙이지 않는다(자동으로 붙는다). stats의 큰 숫자 칸은 짧게(\`192 → 10번\`). 결론을 맨 위에 둔다.
 `;
 
-/** Config \`reader-markup\`: on unless written off. Same spelling of "off" as \`agent-sleep-after\`. */
+/** Config \`reader-markup\`: off unless written on. Telling every Claude session to answer in \`:::\` blocks is a
+ *  choice: other surfaces (a plain terminal, the transcript elsewhere) show the blocks as raw text. */
 export function readerMarkupEnabled(values: Record<string, string | undefined>): boolean {
   const raw = values['reader-markup'];
-  return !(typeof raw === 'string' && /^(off|never|no|0|false)$/i.test(raw.trim()));
+  return typeof raw === 'string' && /^(on|yes|1|true|always)$/i.test(raw.trim());
 }

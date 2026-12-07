@@ -11,7 +11,7 @@
 #   2. Claude Code fires SessionStart, piping { session_id, source, ... }
 #   3. this script records them as server-owned runtime meta
 #   4. whatever this script prints on stdout, Claude Code adds to the session's context: the
-#      reader's answer markup, unless config `reader-markup` is off (the server answers empty)
+#      reader's answer markup when config `reader-markup` is on (off by default: the server answers empty)
 
 [ -z "$TTYM_SESSION_ID" ] && exit 0
 
