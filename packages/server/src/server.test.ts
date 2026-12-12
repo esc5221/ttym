@@ -3,7 +3,37 @@ import type { AddressInfo } from 'node:net';
 import WebSocket from 'ws';
 import { createServer, agentIsActive, AGENT_ACTIVE_TTL_MS, TtymServer } from './server.js';
 import { CMD, decode, encode, toBuffer } from './protocol.js';
-import { rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { rmSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+// A stand-in for Claude Code: a process whose argv0 is `…/claude` (findAgentProcess matches it), and a status-record
+// directory the state machine reads (CLAUDE_CONFIG_DIR/sessions/<pid>.json) — the same level readings production has.
+const FAKE_DIR = mkdtempSync(join(tmpdir(), 'ttym-fake-agent-'));
+const FAKE_CLAUDE = join(FAKE_DIR, 'claude');
+symlinkSync('/bin/cat', FAKE_CLAUDE);
+const CLAUDE_HOME = join(FAKE_DIR, 'claude-home');
+mkdirSync(join(CLAUDE_HOME, 'sessions'), { recursive: true });
+process.env.CLAUDE_CONFIG_DIR = CLAUDE_HOME;
+function writeRecord(pid: number, status: 'busy' | 'idle' | 'waiting' | 'shell', waitingFor?: string) {
+  writeFileSync(join(CLAUDE_HOME, 'sessions', `${pid}.json`), JSON.stringify({ pid, status, statusUpdatedAt: Date.now(), ...(waitingFor ? { waitingFor } : {}) }));
+}
+async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, ms = 4000): Promise<T> {
+  const end = Date.now() + ms;
+  let v = await read();
+  while (!ok(v) && Date.now() < end) { await new Promise((r) => setTimeout(r, 50)); v = await read(); }
+  return v;
+}
+async function createAgentSession(port: number): Promise<{ id: number; pid: number }> {
+  const res = await fetch(`http://127.0.0.1:${port}/api/sessions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cmd: [FAKE_CLAUDE], cols: 80, rows: 24 }),
+  });
+  const body = await res.json();
+  if (!body?.id) throw new Error(`session create failed: ${res.status} ${JSON.stringify(body)}`);
+  const rt = await until(async () => (await fetch(`http://127.0.0.1:${port}/api/sessions/${body.id}/runtime`)).json(), (r: any) => r?.process?.pid > 0);
+  return { id: body.id, pid: rt.process.pid };
+}
 
 type Frame = NonNullable<ReturnType<typeof decode>>;
 
@@ -300,29 +330,24 @@ describe('createServer', () => {
     expect(await get()).toBe('');
   });
 
-  it('pushes agent state to WS clients when a hook writes it', async () => {
+  it('pushes agent state to WS clients when it changes — the process and its own record, then a hook', async () => {
     const port = (server!.httpServer.address() as AddressInfo).port;
     const ws1 = await openClient(port);
     clients.push(ws1);
-
-    ws1.send(encode(0, CMD.CREATE, Buffer.from(JSON.stringify({
-      cmd: ['/bin/sh', '-lc', 'stty -echo; exec cat'], cols: 80, rows: 24,
-    }))));
-    const created = await ws1.next((f) => f.cmd === CMD.CREATE);
-    const sid = created.sessionId;
-
-    const res = await fetch(`http://127.0.0.1:${port}/api/internal/sessions/${sid}/agent`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ claudeSessionId: 'abc-123', claudeActive: true }),
-    });
-    expect(res.status).toBe(200);
-
-    const evt = await ws1.next((f) => f.cmd === CMD.AGENT);
+    const { id: sid, pid } = await createAgentSession(port);
+    writeRecord(pid, 'busy');
+    const evt = await ws1.next((f) => f.cmd === CMD.AGENT && JSON.parse(Buffer.from(f.payload).toString()).active === true);
     const agent = JSON.parse(Buffer.from(evt.payload).toString());
     expect(agent.sessionId).toBe(sid);
     expect(agent.kind).toBe('claude-code');
-    expect(agent.active).toBe(true);
+    expect(agent.agent).toMatchObject({ kind: 'claude', pid, phase: 'running' });
+    // a hook from the agent's pid moves it at once
+    await fetch(`http://127.0.0.1:${port}/api/internal/sessions/${sid}/event`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ agent: 'claude', pid, event: 'PermissionRequest', tool: 'Bash' }),
+    });
+    const w = await ws1.next((f) => f.cmd === CMD.AGENT && JSON.parse(Buffer.from(f.payload).toString()).waiting === 'permission prompt');
+    expect(JSON.parse(Buffer.from(w.payload).toString()).agent.waiting.tool).toBe('Bash');
   });
 
   it('pushes workspace changes to every WS client — full tree, with a generation', async () => {
@@ -932,50 +957,63 @@ describe('meta ownership over HTTP', () => {
     expect(mixed.status).toBe(400);
   });
 
-  it('the activity hook endpoint: a prompt opens the turn, a permission request is waiting, an API error is an interruption', async () => {
+  it('agent events: a prompt opens the turn, a permission request waits, Esc interrupts, an API error is an error — and the record corrects a lost hook', async () => {
     const port = (server!.httpServer.address() as AddressInfo).port;
-    const id = await createSession(port);
-    const post = (path: string, body: unknown) => fetch(`http://127.0.0.1:${port}/api/internal/sessions/${id}/${path}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    const { id, pid } = await createAgentSession(port);
+    const ev = (body: Record<string, unknown>) => fetch(`http://127.0.0.1:${port}/api/internal/sessions/${id}/event`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: 'claude', pid, ...body }),
     });
     const state = async () => (await (await fetch(`http://127.0.0.1:${port}/api/agent-states`)).json())[id];
 
-    // Boot: SessionStart says active, but no turn is open yet.
-    await post('agent', { claudeSessionId: 'cs-h', claudeActive: true, claudeSource: 'startup' });
-    expect(await state()).toMatchObject({ kind: 'claude-code', active: false, waiting: null, interrupted: null });
+    expect((await ev({ event: 'SessionStart', sessionId: 'cs-h', source: 'startup' })).status).toBe(200);
+    writeRecord(pid, 'idle');
+    expect(await until(state, (s) => s?.agent?.phase === 'idle')).toMatchObject({ kind: 'claude-code', active: false, waiting: null, interrupted: null });
 
-    expect((await post('hook', { event: 'UserPromptSubmit' })).status).toBe(200);
-    expect(await state()).toMatchObject({ active: true });
-
-    await post('hook', { event: 'PermissionRequest', tool: 'Bash' });
-    expect(await state()).toMatchObject({ active: true, waiting: 'permission prompt' });
-    await post('hook', { event: 'PostToolUse', tool: 'Bash' });
+    await ev({ event: 'UserPromptSubmit', turnId: 'p1', prompt: 'hello' });
+    expect(await state()).toMatchObject({ active: true, agent: { phase: 'running', turn: { id: 'p1' } } });
+    await ev({ event: 'PermissionRequest', tool: 'Bash', turnId: 'p1' });
+    expect(await state()).toMatchObject({ waiting: 'permission prompt' });
+    await ev({ event: 'PostToolUse', tool: 'Bash', turnId: 'p1' });
     expect(await state()).toMatchObject({ active: true, waiting: null });
 
-    // StopFailure: the stop hook clears the flag, then reports the event with Claude's error text.
-    await post('agent', { claudeActive: false, claudeSessionId: null, claudeLastSessionId: 'cs-h' });
-    await post('stop', { event: 'StopFailure', reply: 'API Error: Connection refused' });
-    expect(await state()).toMatchObject({ active: false, interrupted: { reason: 'error', message: 'API Error: Connection refused' } });
+    await ev({ event: 'Interrupt', source: 'user', reason: 'stop', turnId: 'p1' });
+    expect(await state()).toMatchObject({ active: false, interrupted: { reason: 'cancelled' }, lastTurn: { id: 'p1', outcome: 'interrupted' } });
 
-    // The next prompt clears it.
-    await post('hook', { event: 'UserPromptSubmit' });
+    await ev({ event: 'UserPromptSubmit', turnId: 'p2' });
     expect(await state()).toMatchObject({ active: true, interrupted: null });
+    await ev({ event: 'StopFailure', reason: 'rate_limit', turnId: 'p2' });
+    expect(await state()).toMatchObject({ active: false, interrupted: { reason: 'error', message: 'rate_limit' } });
 
-    // Unknown bodies are refused, unknown sessions are not found.
-    expect((await post('hook', { nope: 1 })).status).toBe(400);
-    expect((await fetch(`http://127.0.0.1:${port}/api/internal/sessions/99999/hook`, { method: 'POST', body: '{"event":"Stop"}' })).status).toBe(404);
+    // A turn whose Stop never comes: the record says idle and, after the grace, the turn is closed as lost.
+    await ev({ event: 'UserPromptSubmit', turnId: 'p3' });
+    writeRecord(pid, 'busy');
+    await new Promise((r) => setTimeout(r, 100));
+    writeRecord(pid, 'idle');
+    expect(await until(state, (s) => s?.lastTurn?.id === 'p3', 5000)).toMatchObject({ active: false, lastTurn: { outcome: 'lost' } });
+
+    // Another pid's event changes nothing.
+    await fetch(`http://127.0.0.1:${port}/api/internal/sessions/${id}/event`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: 'claude', pid: 4242, event: 'UserPromptSubmit' }) });
+    expect(await state()).toMatchObject({ active: false });
+
+    // The legacy meta flags follow the state machine (projection), for clients that still read them.
+    const meta = await (await fetch(`http://127.0.0.1:${port}/api/sessions/${id}/meta`)).json();
+    expect(meta).toMatchObject({ claudeTurnOpen: false, claudeWaiting: null });
+
+    expect((await ev({ event: 'nope' })).status).toBe(400);
+    expect((await fetch(`http://127.0.0.1:${port}/api/internal/sessions/99999/event`, { method: 'POST', body: '{"event":"Stop"}' })).status).toBe(404);
   });
 
   it('assembles the runtime view and keeps it read-only by construction', async () => {
     const port = (server!.httpServer.address() as AddressInfo).port;
-    const id = await createSession(port);
+    const { id, pid } = await createAgentSession(port);
 
-    // Agent mapping arrives the way it does in production: through the hook path.
-    await fetch(`http://127.0.0.1:${port}/api/internal/sessions/${id}/agent`, {
+    // The agent is the process that runs; its conversation id arrives through the hook path.
+    await fetch(`http://127.0.0.1:${port}/api/internal/sessions/${id}/event`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ claudeSessionId: 'cs-1', claudeActive: true }),
+      body: JSON.stringify({ agent: 'claude', pid, event: 'SessionStart', sessionId: 'cs-1', source: 'startup' }),
     });
+    await until(async () => (await fetch(`http://127.0.0.1:${port}/api/sessions/${id}/runtime`)).json(), (r: any) => r.agent?.kind === 'claude-code');
 
     const rt = await (await fetch(`http://127.0.0.1:${port}/api/sessions/${id}/runtime`)).json();
     expect(rt.terminal.cols).toBe(80);
@@ -1141,7 +1179,7 @@ describe('meta ownership over HTTP', () => {
     const res = await fetch(`http://127.0.0.1:${port}/api/agent-states`);
     expect(res.status).toBe(200);
     const states = await res.json();
-    expect(states[String(sid)]).toEqual({ kind: null, active: false, sleep: null, waiting: null, interrupted: null });
+    expect(states[String(sid)]).toEqual({ sessionId: sid, kind: null, active: false, sleep: null, waiting: null, interrupted: null, agent: null, lastTurn: null });
     await fetch(`http://127.0.0.1:${port}/api/sessions/${sid}`, { method: 'DELETE' }).catch(() => {});
   });
 

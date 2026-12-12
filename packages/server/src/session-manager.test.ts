@@ -118,3 +118,15 @@ describe('pickSessionId', () => {
     }
   });
 });
+
+describe('setMeta under concurrent writers', () => {
+  it('keeps every key when two patches land together', async () => {
+    const { SessionManager } = await import('./session-manager.js');
+    const { mkdtempSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const m = new SessionManager(mkdtempSync(join(tmpdir(), 'ttym-meta-')));
+    await Promise.all([m.setMeta(7, { a: 1 }), m.setMeta(7, { b: 2 }), m.setMeta(7, { c: 3 })]);
+    expect(await m.getMeta(7)).toMatchObject({ a: 1, b: 2, c: 3 });
+  });
+});

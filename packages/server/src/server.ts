@@ -1,7 +1,7 @@
 import { readArgv } from './proc-argv.js';
 import { createServer as createHttpServer, IncomingMessage, ServerResponse } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename as renameFs, readFile as readFileFs, unlink as unlinkFs } from 'node:fs/promises';
 import { extname, resolve, basename as basenamePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -18,6 +18,8 @@ import { InteractionStore, turnRange, type StopReport } from './interaction.js';
 import { sweepRuntimeDir, sweepDropsDir } from './run-gc.js';
 import { ConfigStore } from './config-file.js';
 import { agentKindOf } from './agent-providers.js';
+import { AgentTracker, hookEventFrom } from './agent-tracker.js';
+import type { AgentView, HookEv } from './agent-state.js';
 import { hookPatch, hookWaitingIsStale, hookWaitingOf, interruptedOf, parseHookEvent, screenShowsPrompt, staleTurnOutcome, STOP_HOOK_GRACE_MS, stopPatch, type HookEvent, type Interrupted } from './agent-hooks.js';
 import { getHomeDir, drainSyncStats, type Session } from './session.js';
 import { readMapPrompt, writeMapPrompt } from './map-prompt.js';
@@ -308,7 +310,9 @@ export { utf8Pieces } from './submit.js';
  * The agent whose composer submit.ts watches; null = a shell. A pane just started has no SessionStart
  * in its meta yet — exactly the pane that most needs watching — so the process tree answers then.
  */
-async function submitAgentOf(session: Session, meta: Record<string, unknown>): Promise<'claude' | 'codex' | null> {
+async function submitAgentOf(session: Session, meta: Record<string, unknown>, tracker?: AgentTracker): Promise<'claude' | 'codex' | null> {
+  const tracked = tracker?.view(session.id)?.agent;
+  if (tracked) return tracked.kind === 'agy' ? null : tracked.kind;
   // What runs now, not what meta remembers: a pane that once ran Codex keeps codex* keys (and an old Codex hook stamps
   // codexLastStartedAt), so meta called a Claude pane "codex" and submit waited 15 s for a › that never came.
   // Fresh: a list from before the pane started does not have its agent.
@@ -319,6 +323,17 @@ async function submitAgentOf(session: Session, meta: Record<string, unknown>): P
 }
 
 /** Claude panes on a permission prompt or dialog → what for. Filled by the waiting sweep. */
+/** Ends the await a turn answered (server main): the turn's start says whether it is that await's turn. */
+type SettleTurn = (id: number, end: { startedAt: number | null; outcome: string; hook: HookEv | null }, report?: StopReport) => void;
+
+/** The reply a Stop hook carried, for the turn end the state machine is about to report (keyed by pane). */
+const pendingReports = new Map<number, StopReport>();
+
+/** CMD.AGENT / agent-states: the legacy fields plus the full state (v2: agent, lastTurn). */
+function agentPushOf(v: AgentView, sleep: SleepState | null) {
+  return { sessionId: v.pane, kind: v.kind, active: v.active, sleep, waiting: v.waiting, interrupted: v.interrupted, agent: v.agent, lastTurn: v.lastTurn };
+}
+
 const agentWaiting = new Map<number, string>();
 
 /** What a pane waits for: Claude's status file (the sweep) first, else a prompt its hooks saw open. */
@@ -326,7 +341,7 @@ function waitingOf(sessionId: number, meta: Record<string, unknown>): string | n
   return agentWaiting.get(sessionId) ?? hookWaitingOf(meta)?.for ?? null;
 }
 
-function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, interactions: InteractionStore, config: ConfigStore, req: IncomingMessage, res: ServerResponse, onAgentMeta?: (sessionId: number, meta: Record<string, unknown>) => void, onConfigChange?: (values: Record<string, string>) => void, viewer?: { store: ViewerStore; service: ViewerService }, sleeper?: AgentSleeper, search?: SearchService): boolean {
+function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, interactions: InteractionStore, config: ConfigStore, req: IncomingMessage, res: ServerResponse, onAgentMeta?: (sessionId: number, meta: Record<string, unknown>) => void, onConfigChange?: (values: Record<string, string>) => void, viewer?: { store: ViewerStore; service: ViewerService }, sleeper?: AgentSleeper, search?: SearchService, tracker?: AgentTracker, settleTurn?: SettleTurn): boolean {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const path = url.pathname;
 
@@ -576,7 +591,7 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
       // How the text goes in and the Enter after it: submit.ts.
       const meta = await manager.getMeta(id).catch(() => ({}));
       // Only an Enter that is a CR has a composer to watch; a shell's LF needs no lookup.
-      const agent = submit === 'cr' ? await submitAgentOf(session, meta as Record<string, unknown>) : null;
+      const agent = submit === 'cr' ? await submitAgentOf(session, meta as Record<string, unknown>, tracker) : null;
       const typed = await typeAndSubmit(session, prompt, {
         submit: submit === 'lf' ? 'lf' : submit === 'cr' ? 'cr' : 'none',
         agent: agent,
@@ -638,6 +653,48 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
     return true;
   }
 
+  // POST /api/internal/sessions/:id/event — every agent hook (scripts/ttym-agent-hook.sh): one event into the state
+  // machine (agent-tracker.ts). Session ids and Claude's in-flight list go to meta as facts for resume and sleep.
+  const eventMatch = path.match(/^\/api\/internal\/sessions\/(\d+)\/event$/);
+  if (eventMatch && req.method === 'POST' && tracker) {
+    const id = parseInt(eventMatch[1], 10);
+    readBody().then(async (raw) => {
+      let body: Record<string, unknown> = {};
+      try { body = JSON.parse(raw); } catch { json(400, { error: 'invalid body' }); return; }
+      const ev = hookEventFrom(body, Date.now());
+      if (!ev) { json(400, { error: 'unknown event' }); return; }
+      const session = manager.get(id);
+      if (!session) { json(404, { error: 'not found' }); return; }
+      const ends = (ev.name === 'Stop' || ev.name === 'StopFailure' || ev.name === 'SessionEnd' || ev.name === 'Interrupt') && !ev.agentId;
+      const report: StopReport = {};
+      if (typeof body.reply === 'string') report.reply = body.reply;
+      if (typeof body.transcriptPath === 'string') report.transcriptPath = body.transcriptPath;
+      if (ev.turnId && ev.kind === 'codex') report.turnId = ev.turnId;
+      if (ends) pendingReports.set(id, report);
+      const view = await tracker.ingest(id, ev);
+      if (ends) pendingReports.delete(id);
+      const facts: Record<string, unknown> = {};
+      const k = ev.kind === 'codex' ? 'codex' : 'claude';
+      if (ev.sessionId && (view.agent?.sessionId === ev.sessionId || view.lastSessionId?.id === ev.sessionId)) {
+        facts[`${k}LastSessionId`] = ev.sessionId;
+        facts[`${k}SessionId`] = ev.name === 'SessionEnd' ? null : ev.sessionId;
+      }
+      const detail = body.inFlight && typeof body.inFlight === 'object' ? (body.inFlight as Record<string, unknown>).detail : undefined;
+      if (ev.name === 'Stop' && ev.kind === 'claude' && detail && typeof detail === 'object') facts.claudeInFlight = { ...(detail as object), at: Math.floor(Date.now() / 1000) };
+      if (Object.keys(facts).length) await manager.setMeta(id, facts).catch(() => {});
+      if (ev.name === 'SessionStart') sleeper?.noteAgentStart(id);
+      if (ev.name !== 'PostToolUse' && ev.name !== 'PreToolUse') log(`AGENT EVENT session=${id} ${ev.kind} ${ev.name}${ev.pid ? ` pid=${ev.pid}` : ''}${ev.agentId ? ` agent=${ev.agentId}` : ''} → ${view.agent ? `${view.agent.kind}:${view.agent.phase}` : 'none'}`);
+      json(200, { ok: true, phase: view.agent?.phase ?? null });
+    });
+    return true;
+  }
+
+  // GET /api/agents — the state machine's answer for every pane (AgentView, agent-state.ts).
+  if (path === '/api/agents' && req.method === 'GET' && tracker) {
+    json(200, { agents: tracker.all() });
+    return true;
+  }
+
   // POST /api/internal/sessions/:id/agent — agent-state writes from hooks.
   // Accepts only runtime keys; everything else belongs on the public meta.
   const agentMetaMatch = path.match(/^\/api\/internal\/sessions\/(\d+)\/agent$/);
@@ -660,6 +717,14 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
           if (patch.claudeActive === true && patch.claudeSource === undefined) { patch.claudeTurnOpen = true; patch.claudeTurnAt = patch.agentActiveAt; }
         }
         if (patch.claudeActive === false) patch.claudeTurnOpen = false;
+        if (tracker) {
+          // Old hook scripts: what they say goes to the state machine; meta keeps only the conversation ids.
+          const at = Date.now();
+          if (typeof patch.claudeSessionId === 'string' && patch.claudeSource !== undefined) void tracker.ingest(id, { type: 'hook', at, kind: 'claude', name: 'SessionStart', sessionId: patch.claudeSessionId, source: String(patch.claudeSource) });
+          else if (patch.claudeActive === true) void tracker.ingest(id, { type: 'hook', at, kind: 'claude', name: 'UserPromptSubmit' });
+          if (typeof patch.codexSessionId === 'string') void tracker.ingest(id, { type: 'hook', at, kind: 'codex', name: 'SessionStart', sessionId: patch.codexSessionId });
+          for (const key of ['claudeActive', 'claudeTurnOpen', 'claudeTurnAt', 'agentActiveAt', 'codexActive', 'claudeSource']) delete patch[key];
+        }
         const merged = await manager.setMeta(id, patch);
         log(`AGENT META session=${id} keys=${Object.keys(patch).join(',')}`);
         // A SessionStart (session id + source) while the pane is waking: the agent is up.
@@ -683,6 +748,12 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
       try { event = parseHookEvent(JSON.parse(body)); } catch { /* answered below */ }
       if (!event) { json(400, { error: 'body must be { event, … }' }); return; }
       if (!manager.get(id)) { json(404, { error: 'not found' }); return; }
+      if (tracker) {
+        const ev = hookEventFrom({ event: event.event, agentId: event.agentId, tool: event.tool, notificationType: event.notificationType }, Date.now());
+        if (ev) void tracker.ingest(id, ev);
+        json(200, { ok: true, changed: true });
+        return;
+      }
       try {
         const meta = await manager.getMeta(id);
         const patch = hookPatch(event, meta, Date.now());
@@ -721,6 +792,15 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
         if (typeof parsed.transcriptPath === 'string') report.transcriptPath = parsed.transcriptPath;
         if (typeof parsed.turnId === 'string') report.turnId = parsed.turnId;
       } catch { /* an empty or malformed body is treated as a plain Stop */ }
+      if (tracker && settleTurn) {
+        const kind = tracker.view(id).agent?.kind === 'codex' || report.turnId ? 'codex' as const : 'claude' as const;
+        const name = event === 'StopFailure' || event === 'SessionEnd' ? event : 'Stop';
+        pendingReports.set(id, report);
+        void tracker.ingest(id, { type: 'hook', at: Date.now(), kind, name, ...(report.turnId ? { turnId: report.turnId } : {}) })
+          .finally(() => pendingReports.delete(id));
+        json(200, { ok: true });
+        return;
+      }
       void manager.getMeta(id).catch(() => ({})).then(async (meta) => {
         // How the turn ended, for agent-states: an API error is an interruption, not a rest.
         if (agentKindOf(meta as Record<string, unknown>) === 'claude-code') {
@@ -814,7 +894,7 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
       // none: type the text in pieces, no Enter — the web composer handing its draft to the agent's own input.
       if (submit !== 'auto' && submit !== 'cr' && submit !== 'lf' && submit !== 'none') { json(400, { error: 'submit must be auto, cr, lf or none' }); return; }
       void manager.getMeta(id).catch(() => ({})).then(async (meta) => {
-        const agent = await submitAgentOf(session, meta as Record<string, unknown>);
+        const agent = await submitAgentOf(session, meta as Record<string, unknown>, tracker);
         const how = submit === 'auto' ? (agent ? 'cr' : 'lf') : submit as 'cr' | 'lf' | 'none';
         const typed = await typeAndSubmit(session, data as string, { submit: how, agent, blind: Boolean(sleeper?.stateOf(id)) });
         log(`HTTP SEND session=${id} len=${(data as string).length} submit=${how}${typed.waitedMs ? ` waited=${typed.waitedMs}ms` : ''}${typed.retried ? ' retried' : ''}${typed.submitted === false ? ' stuck' : ''}`);
@@ -975,7 +1055,8 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
     const session = manager.get(id);
     if (!session) { json(404, { error: 'not found' }); return true; }
     manager.getMeta(id).then((meta) => {
-      const agentKind = agentKindOf(meta);
+      const tv = tracker?.view(id);
+      const agentKind = tv ? tv.kind : agentKindOf(meta);
       json(200, {
         terminal: {
           cols: session.cols,
@@ -993,8 +1074,9 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
         },
         agent: {
           kind: agentKind,
-          externalSessionId: meta.claudeSessionId ?? meta.codexSessionId ?? null,
-          active: agentIsActive(meta),
+          externalSessionId: tv ? (tv.agent?.sessionId ?? null) : (meta.claudeSessionId ?? meta.codexSessionId ?? null),
+          active: tv ? tv.active : agentIsActive(meta),
+          ...(tv ? { phase: tv.agent?.phase ?? null, waiting: tv.waiting } : {}),
           activeInteractionId: interactions.pending(id)?.id ?? null,
         },
       });
@@ -1113,6 +1195,10 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
   // 실측에서 창 10개 × 27세션의 60초 안전망 스윕이 분당 270커넥션을 만들었다
   // (server는 단명 CLI 소켓 누수 때문에 Connection: close가 계약이다 — 8c3cb6c).
   // 요청 수를 줄이는 게 옳은 방향이지, keep-alive를 되살리는 게 아니다.
+  if (path === '/api/agent-states' && req.method === 'GET' && tracker) {
+    json(200, Object.fromEntries(manager.list().map((info) => [info.id, agentPushOf(tracker.view(info.id), sleeper?.stateOf(info.id) ?? null)])));
+    return true;
+  }
   if (path === '/api/agent-states' && req.method === 'GET') {
     const sessions = manager.list();
     // Antigravity leaves nothing in meta, and Codex's hooks may name another pane (see reader/codex.ts), so a pane running either is
@@ -1801,7 +1887,7 @@ export async function createServer(port: number): Promise<TtymServer> {
     if (handleEmbedHttp(req, res, embedDeps)) return;
     // /view/<cap>/… before the SPA catch-all, which would otherwise answer with index.html.
     if (handleViewContent(req, res, (req.url || '/').split('?')[0]!, { store: viewerStore })) return;
-    if (handleHttpApi(manager, workspaceStore, interactions, configStore, req, res, broadcastAgentState, broadcastConfig, viewer, sleeper ?? undefined, searchService)) return;
+    if (handleHttpApi(manager, workspaceStore, interactions, configStore, req, res, (id) => tracker.publish(id), broadcastConfig, viewer, sleeper ?? undefined, searchService, tracker, settleTurn)) return;
     if (handleDemoApp(req, res)) return;
     res.writeHead(404);
     res.end('not found');
@@ -1929,129 +2015,87 @@ export async function createServer(port: number): Promise<TtymServer> {
   // the next one carries the entire state again.
   // Agent state pushes the moment a hook writes it — the last poll the web
   // client ran (3s runtime sweep) dies with this.
-  const lastAnnouncedActive = new Map<number, boolean>();
+  // Agent state: one state machine per pane (agent-state.ts, agent-tracker.ts). It reads the process table and
+  // Claude's status records every second (at once when a record changes), takes hooks as they come, and pushes
+  // CMD.AGENT when the answer changes. It replaced the 3 s waiting sweep, the 60 s expiry sweep and the meta flags
+  // they patched — every one of those existed to repair a flag a lost hook had left behind.
+  const tracker = new AgentTracker({
+    sessions: () => manager.list().map((info) => {
+      const s = manager.get(info.id);
+      return { id: info.id, childPid: s && !s.isDead ? s.childPid : null, lastOutputAt: s?.lastOutputAt ?? 0 };
+    }),
+    findAgent: async (shell) => {
+      const procs = await psProcessesCached(900);
+      const agy = findAgyIn(procs, shell);
+      if (agy) return { pid: agy.pid, kind: 'agy' as const };
+      const a = findAgentProcess(procs, shell);
+      return a ? { pid: a.pid, kind: a.kind } : null;
+    },
+    sleepOf: (id) => {
+      const st = sleeper?.stateOf(id);
+      return st ? { state: st.state, since: st.since, reason: st.reason, ...(st.error ? { error: st.error } : {}) } : null;
+    },
+    onChange: (v, prev) => {
+      sendPush(CMD.AGENT, agentPushOf(v, sleeper?.stateOf(v.pane) ?? null));
+      void projectLegacy(v, prev);
+    },
+    onTurnEnd: (id, end) => settleTurn(id, end, pendingReports.get(id)),
+    log,
+  });
 
-  // Expiry has no natural push moment — nothing "happens" when a stamp ages
-  // out, so a dot already on screen would pulse until the next unrelated
-  // event. The sweeper turns expiry into an event: any session last announced
-  // as active whose stamp has gone stale gets one idle broadcast.
-  const agentExpirySweep = setInterval(() => {
-    for (const info of manager.list()) {
-      if (lastAnnouncedActive.get(info.id) !== true) continue;
-      manager.getMeta(info.id).then((meta) => {
-        if (!agentIsActive(meta)) broadcastAgentState(info.id, meta);
-      }).catch(() => {});
+  /**
+   * Meta keys older clients read (ccweb, pa, CLIs on other machines): written from the state machine's answer, never
+   * by hooks. Remove when no reader is left (docs/local/261212_agent-state.html, step 6).
+   */
+  async function projectLegacy(v: AgentView, prev: AgentView | null) {
+    const a = v.agent;
+    const patch: Record<string, unknown> = {};
+    const claude = a?.kind === 'claude';
+    patch.claudeActive = claude && (a!.phase === 'running' || a!.phase === 'compacting' || a!.phase === 'waiting');
+    patch.claudeTurnOpen = claude && !!a!.turn;
+    if (claude && a!.turn) patch.claudeTurnAt = a!.turn.startedAt;
+    patch.codexActive = a?.kind === 'codex' && a.phase === 'running';
+    if (v.active) patch.agentActiveAt = Date.now();
+    patch.claudeWaiting = claude && a!.phase === 'waiting'
+      ? { for: a!.waiting?.for ?? 'input', ...(a!.waiting?.tool ? { tool: a!.waiting.tool } : {}), ...(a!.waiting?.agentId ? { agentId: a!.waiting.agentId } : {}), at: a!.since }
+      : null;
+    patch.claudeInterrupted = v.interrupted && claude ? { at: v.interrupted.at, reason: v.interrupted.reason === 'cancelled' ? 'interrupted' : v.interrupted.reason, ...(v.interrupted.message ? { message: v.interrupted.message } : {}) } : null;
+    if (claude && a!.sessionId) patch.claudeSessionId = a!.sessionId;
+    if (prev?.agent && !a) {
+      // the agent is gone: its live conversation id with it (the Last* key keeps it for resume)
+      if (prev.agent.kind === 'claude') patch.claudeSessionId = null;
+      if (prev.agent.kind === 'codex') patch.codexSessionId = null;
     }
-  }, 60_000);
-  agentExpirySweep.unref();
+    try { await manager.setMeta(v.pane, patch); } catch { /* the session went away */ }
+  }
 
-  // Permission prompts and dialogs. Claude Code writes `waiting` (and what for) to
-  // ~/.claude/sessions/<pid>.json; nothing pushes it, so a pane blocked on "allow this
-  // command?" looked exactly like one quietly working. A sweep reads the files and
-  // broadcasts only the changes — one ps per sweep, and only while a Claude pane exists.
-  const WAITING_SWEEP_MS = 3_000;
-  let waitingSweepRunning = false; // a sweep that outlasts its interval is not stacked on
-  let waitingSweepTick = 0;
-  const waitingSweep = setInterval(() => {
-    if (waitingSweepRunning) return;
-    // 메모리 압박 중에는 덜 자주 — ps 한 장과 세션 전체 순회가 밀려난 힙을 다시 끌어올린다(pressure.ts)
-    if (waitingSweepTick++ % throttleEvery(pressure.level) !== 0) return;
-    waitingSweepRunning = true;
-    void (async () => {
-      const claudePanes: Array<{ id: number; shellPid: number; meta: Record<string, unknown> }> = [];
-      for (const info of manager.list()) {
-        const session = manager.get(info.id);
-        if (!session || session.isDead || !session.childPid) continue;
-        if (sleeper?.stateOf(info.id)) continue; // a sleeping pane has no agent to ask
-        const meta = await manager.getMeta(info.id).catch(() => null);
-        if (meta && agentKindOf(meta) === 'claude-code') claudePanes.push({ id: info.id, shellPid: session.childPid, meta });
-      }
-      const seen = new Set<number>();
-      if (claudePanes.length > 0) {
-        const procs = await psProcessesCached().catch(() => null);
-        if (!procs) return;
-        for (const pane of claudePanes) {
-          const agent = findAgentProcess(procs, pane.shellPid);
-          const status = agent?.kind === 'claude' ? await readAgentStatus(agent.pid) : null;
-          let screen: string[] | null = null;
-          const lines = () => (screen ??= screenLines(pane.id));
-          const patch: Record<string, unknown> = {};
-          // pane.meta was read before the ps and the status file; a Stop may have landed since. The turn is
-          // judged only once the idle is STOP_HOOK_GRACE_MS old, on the meta as it is then.
-          const graceOver = typeof status?.updatedAt === 'number' && Date.now() - status.updatedAt > STOP_HOOK_GRACE_MS;
-          const meta = graceOver ? await manager.getMeta(pane.id).catch(() => pane.meta) : pane.meta;
-          // A turn cut short never gets its Stop; Claude's own idle, stamped after the last activity, says it is over.
-          const stale = staleTurnOutcome(meta, status, manager.get(pane.id)?.lastEscAt ?? 0, Date.now(), lines);
-          if (stale) Object.assign(patch, stale.patch);
-          // A prompt the hooks saw open closes without a hook when it is denied or cancelled, and only at
-          // PostToolUse when approved. Claude's status moving on closes it; without a status file, the screen.
-          const hookWaiting = hookWaitingOf(meta);
-          if (hookWaiting && (status ? hookWaitingIsStale(hookWaiting, status) : Date.now() - hookWaiting.at > WAITING_SWEEP_MS && !screenShowsPrompt(lines()))) patch.claudeWaiting = null;
-          if (Object.keys(patch).length > 0) {
-            const interrupted = stale?.ended ?? null;
-            manager.setMeta(pane.id, patch)
-              .then((merged) => {
-                log(`AGENT SWEEP session=${pane.id}${patch.claudeTurnOpen === false ? ' stale-turn cleared' : ''}${interrupted ? ` interrupted=${interrupted.reason}` : ''}${patch.claudeWaiting === null ? ' prompt closed' : ''}`);
-                if (interrupted) settleInterrupted(pane.id, meta, merged as Record<string, unknown>, interrupted);
-                broadcastAgentState(pane.id, merged as Record<string, unknown>);
-              })
-              .catch(() => {});
-          }
-          let what: string | null = null;
-          if (status?.status === 'waiting') what = status.waitingFor ?? 'input';
-          // No status file to ask (the agent process was not found): a dialog drawn on screen during a turn.
-          else if (!status && !hookWaiting && meta.claudeTurnOpen === true && screenShowsPrompt(lines())) what = 'permission prompt';
-          if (!what) continue;
-          seen.add(pane.id);
-          if (agentWaiting.get(pane.id) !== what) {
-            agentWaiting.set(pane.id, what);
-            manager.getMeta(pane.id).then((meta) => broadcastAgentState(pane.id, meta)).catch(() => {});
-          }
-        }
-      }
-      for (const id of [...agentWaiting.keys()]) {
-        if (seen.has(id)) continue;
-        agentWaiting.delete(id);
-        manager.getMeta(id).then((meta) => broadcastAgentState(id, meta)).catch(() => {});
-      }
-    })().catch(() => {}).finally(() => { waitingSweepRunning = false; });
-  }, WAITING_SWEEP_MS);
-  waitingSweep.unref();
+  /**
+   * A turn ended (hook or the state machine's own reading). The await waiting on this pane settles only if the
+   * turn it ended was that await's: a turn that started before the await was created is an earlier one still
+   * running when the prompt was queued — its Stop must not answer the queued question (3e8cda5, 4f3515f).
+   */
+  function settleTurn(id: number, end: { startedAt: number | null; outcome: string; hook: HookEv | null }, report?: StopReport) {
+    const session = manager.get(id);
+    const pending = interactions.pending(id);
+    if (!session || !pending) return;
+    if (end.startedAt !== null && end.startedAt < pending.createdAt - 1000) {
+      log(`AGENT TURN-END session=${id} outcome=${end.outcome} — an earlier turn, interaction ${pending.id} keeps waiting`);
+      return;
+    }
+    const outcome = end.outcome === 'done' ? 'completed' as const : 'failed' as const;
+    const interrupted: Interrupted | undefined = end.outcome === 'done' ? undefined
+      : { at: Date.now(), reason: end.outcome === 'error' ? 'error' : end.hook?.source === 'user' ? 'cancelled' : 'interrupted',
+          ...(end.hook?.reason ? { message: end.hook.reason } : {}) } as Interrupted;
+    void manager.getMeta(id).catch(() => ({})).then((meta) =>
+      interactions.finish(session, outcome, meta as Record<string, unknown>, report ?? {}, interrupted)
+        .then((settled) => log(`HTTP STOP session=${id} outcome=${outcome}${interrupted ? ` interrupted=${interrupted.reason}` : ''} interaction=${settled?.id ?? 'none'} source=${settled?.transcriptSource ?? '-'}`)));
+  }
 
   /** The pane's last lines as text — the fallback reader for what the hooks and status file cannot say. */
   function screenLines(sessionId: number): string[] {
     const session = manager.get(sessionId);
     if (!session || session.isDead) return [];
     try { return session.screenTail(40).map((row) => row.map((run) => run.t).join('')); } catch { return []; }
-  }
-
-  /**
-   * A turn found interrupted ends the await waiting on it — the answer is not coming. Only an
-   * interaction whose prompt opened that turn: one sent after the last activity is still queued.
-   */
-  function settleInterrupted(sessionId: number, before: Record<string, unknown>, meta: Record<string, unknown>, interrupted: Interrupted) {
-    const session = manager.get(sessionId);
-    const pending = interactions.pending(sessionId);
-    if (!session || !pending) return;
-    const stamp = typeof before.agentActiveAt === 'number' ? before.agentActiveAt : 0;
-    if (pending.createdAt > stamp) return;
-    void interactions.finish(session, 'failed', meta, {}, interrupted)
-      .then((settled) => log(`AGENT INTERRUPTED session=${sessionId} reason=${interrupted.reason} interaction=${settled?.id ?? 'none'}`))
-      .catch(() => {});
-  }
-
-  function broadcastAgentState(sessionId: number, meta: Record<string, unknown>) {
-    const kind = agentKindOf(meta);
-    const event = {
-      sessionId,
-      kind,
-      active: agentIsActive(meta),
-      sleep: sleeper?.stateOf(sessionId) ?? null,
-      waiting: waitingOf(sessionId, meta),
-      interrupted: interruptedOf(meta),
-    };
-    lastAnnouncedActive.set(sessionId, event.active);
-    sendPush(CMD.AGENT, event);
   }
 
   // ── map 요약 주기: 서버 내장 타이머 ──
@@ -2758,7 +2802,9 @@ export async function createServer(port: number): Promise<TtymServer> {
     recentProcesses: psProcessesCached,
     agentStatus: readAgentStatus,
     kill: (pid, signal) => { try { process.kill(pid, signal); } catch {} },
-    onState: (id, _sleep: SleepState | null) => { void manager.getMeta(id).then((meta) => broadcastAgentState(id, meta)); },
+    onState: (id, _sleep: SleepState | null) => tracker.publish(id),
+    agentView: (id) => tracker.view(id),
+    agentBusy: (id) => tracker.busy(id),
     resnapshot: (id) => manager.get(id)?.resyncAll(),
     port: boundPort,
     runtimeDir: manager.runtimeDir,
@@ -2771,6 +2817,31 @@ export async function createServer(port: number): Promise<TtymServer> {
   void bootDone.then(() => restoreSleep.restore());
   sleeper.configure(configStore.get());
 
+  // Agent hooks spooled while this server was down (scripts/ttym-agent-hook.sh): read them into the state machine.
+  // Each carries its own time, so a late one cannot overturn what the process table and status records say now.
+  const spoolPath = resolve(`/tmp/ttym-${process.getuid?.() ?? 0}`, `hook-spool-${boundPort}.jsonl`);
+  const drainSpool = async () => {
+    const taking = `${spoolPath}.${process.pid}`;
+    try { await renameFs(spoolPath, taking); } catch { return; }
+    let text = '';
+    try { text = await readFileFs(taking, 'utf8'); } catch { /* raced */ }
+    await unlinkFs(taking).catch(() => {});
+    let n = 0;
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const { pane, body } = JSON.parse(line) as { pane: number; body: Record<string, unknown> };
+        const ev = hookEventFrom(body, Date.now());
+        if (ev && manager.get(pane)) { await tracker.ingest(pane, ev); n++; }
+      } catch { /* one bad line is not the rest */ }
+    }
+    if (n) log(`AGENT SPOOL ingested ${n} hook event(s) sent while the server was away`);
+  };
+  tracker.start();
+  await drainSpool();
+  const spoolTimer = setInterval(() => { void drainSpool(); }, 5_000);
+  spoolTimer.unref();
+
   return {
     manager,
     agentBus,
@@ -2782,9 +2853,8 @@ export async function createServer(port: number): Promise<TtymServer> {
       clearInterval(grantSweep);
       embedAdmin?.close();
       markCleanExit();
-      clearInterval(agentExpirySweep);
+      tracker.stop();
       clearInterval(heartbeat);
-      clearInterval(waitingSweep);
       pressure.stop();
       loopDelay.disable();
       unsubscribeWorkspaceChanges();

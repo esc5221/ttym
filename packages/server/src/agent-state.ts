@@ -315,7 +315,7 @@ function reasonOf(e: HookEv): string | undefined {
 
 // ───── the one answer clients read ─────
 
-export interface SleepView { state: 'sleeping' | 'waking' | 'failed'; since?: string; reason?: string }
+export interface SleepView { state: 'sleeping' | 'waking' | 'failed'; since?: number; reason?: string; error?: string }
 
 export interface AgentView {
   pane: number;

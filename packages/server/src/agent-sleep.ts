@@ -109,6 +109,12 @@ export interface SleeperDeps {
   pressureHigh?(): boolean;
   /** Claude Code's own status for a process (~/.claude/sessions/<pid>.json), or null when absent. */
   agentStatus(pid: number): Promise<AgentStatusFile | null>;
+  /**
+   * The agent-state machine's answer for a pane (agent-tracker.ts). When given, it decides busy and wake readiness;
+   * the meta/status/screen reads below are the fallback for a server built without it.
+   */
+  agentView?(sessionId: number): import('./agent-state.js').AgentView;
+  agentBusy?(sessionId: number): string | null;
   kill(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void;
   /** Push the new state to clients (null = awake). */
   onState(sessionId: number, sleep: SleepState | null): void;
@@ -681,9 +687,11 @@ export class AgentSleeper {
     // Started without a shell (`--cmd claude`): taking the agent down ends the PTY, and there is no shell to type the resume into.
     if (agent.pid === session.childPid) return { ok: false, error: 'the agent is the pane itself (no shell to resume in)' };
     const kind = KINDS[agent.kind];
-    const agentSessionId = (meta[kind.idKey] ?? meta[kind.lastKey]) as string | null | undefined;
+    const tracked = this.deps.agentView?.(id);
+    const agentSessionId = (tracked?.agent?.pid === agent.pid && tracked.agent.sessionId) || (tracked?.lastSessionId?.kind === agent.kind ? tracked.lastSessionId.id : null)
+      || (meta[kind.idKey] ?? meta[kind.lastKey]) as string | null | undefined;
     if (typeof agentSessionId !== 'string' || !agentSessionId) return { ok: false, error: `no ${agent.kind} session id to resume from` };
-    const busy = await this.whyBusy(agent, table, session, meta);
+    const busy = await this.whyBusy(agent, table, session, meta, id);
     if (busy) return { ok: false, error: busy };
     // The first Ctrl-C clears the prompt, and nothing keeps what was in it: a prompt written during a long turn and
     // left unsent was wiped by an idle sleep (prod %1783, 2026-11-30). restart() already refused this; sleep did not.
@@ -988,7 +996,21 @@ export class AgentSleeper {
    *
    * Codex has none of this; its only signal is output within the last 10 s.
    */
-  private async whyBusy(agent: ProcInfo & { kind: AgentKind }, procs: ProcInfo[], session: Session, meta: Record<string, unknown>): Promise<string | null> {
+  private async whyBusy(agent: ProcInfo & { kind: AgentKind }, procs: ProcInfo[], session: Session, meta: Record<string, unknown>, id?: number): Promise<string | null> {
+    if (id !== undefined && this.deps.agentBusy && this.deps.agentView?.(id)?.agent?.pid === agent.pid) {
+      const b = this.deps.agentBusy(id);
+      if (b) return `agent is ${b}`;
+      // Claude before 2.1.269 does not report background tasks in Stop: the process tree is all there is.
+      const v = this.deps.agentView(id);
+      if (agent.kind === 'codex' && v.agent?.source === 'tick') {
+        return this.now() - session.lastOutputAt < this.t(10_000) ? 'agent is mid-turn (output in the last 10 s)' : null;
+      }
+      if (agent.kind === 'claude' && !v.agent?.inFlight && meta.claudeInFlight == null) {
+        const child = busyChildOf(procs, agent.pid);
+        if (child) return `a command is still running under the agent (${child.command.split(/\s+/).slice(0, 2).join(' ')})`;
+      }
+      return null;
+    }
     if (agent.kind === 'codex') {
       return this.now() - session.lastOutputAt < this.t(10_000) ? 'agent is mid-turn (output in the last 10 s)' : null;
     }
@@ -1063,6 +1085,13 @@ export class AgentSleeper {
       // (dev 2026-11-20: in 4 of 5 wakes the prompt came 1.5–3 s after "ready").
       // (The prompt check was run on 139 prod Claude screens, 2026-11-20: all found.)
       let rows: string[] | null = null;
+      // The state machine knows when the new agent is up: a new pid whose own record says idle (Claude), or a quiet
+      // new Codex. No screen reading needed when it can say so.
+      const tracked = this.deps.agentView?.(id)?.agent;
+      if (tracked && tracked.pid !== l.oldPid) {
+        if (!l.started) { l.started = true; startedSeenAt = now; }
+        if (tracked.phase === 'idle' && quietFor >= this.t(300)) return { ok: true };
+      }
       if (l.started) {
         if (l.state.agent !== 'claude') { if (quietFor >= this.t(500)) return { ok: true }; }
         else {

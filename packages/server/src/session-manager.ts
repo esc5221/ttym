@@ -804,13 +804,25 @@ export class SessionManager {
     }
   }
 
-  async setMeta(id: number, patch: SessionMeta): Promise<SessionMeta> {
-    const current = await this.getMeta(id);
-    const merged = { ...current, ...patch };
-    this.metas.set(id, merged);
-    await writeFile(this.metaPath(id), JSON.stringify(merged, null, 2)).catch(() => {});
-    return merged;
+  /**
+   * Merge a patch into a session's meta. Serialized per session: two writers used to read the same old meta and
+   * the second write dropped the first one's keys (a hook and the state projection landing together), and the
+   * files could reach disk out of order.
+   */
+  setMeta(id: number, patch: SessionMeta): Promise<SessionMeta> {
+    const prev = this.metaWrites.get(id) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(async () => {
+      const current = await this.getMeta(id);
+      const merged = { ...current, ...patch };
+      this.metas.set(id, merged);
+      await writeFile(this.metaPath(id), JSON.stringify(merged, null, 2)).catch(() => {});
+      return merged;
+    });
+    this.metaWrites.set(id, next);
+    void next.finally(() => { if (this.metaWrites.get(id) === next) this.metaWrites.delete(id); }).catch(() => {});
+    return next;
   }
+  private metaWrites = new Map<number, Promise<SessionMeta>>();
 
   private reap(): void {
     const now = Date.now();
