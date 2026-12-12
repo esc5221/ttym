@@ -57,6 +57,16 @@ export interface SubmitOptions {
   blind?: boolean;
   readyMs?: number;
   settleMs?: number;
+  /**
+   * The agent-state machine says the agent can take input (not booting). When given, it replaces waiting for the
+   * composer to be drawn on screen.
+   */
+  ready?: () => boolean;
+  /**
+   * The agent reported this prompt (UserPromptSubmit with our text). When given, it is the proof of a submit; the
+   * composer is read only to decide whether a second Enter is needed.
+   */
+  confirmed?: () => boolean;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -80,7 +90,14 @@ export async function typeAndSubmit(target: SubmitTarget, text: string, opts: Su
 
   let waitedMs = 0;
   let before: string | null = null;
-  if (watch) {
+  if (opts.ready && !opts.blind) {
+    const readyMs = opts.readyMs ?? COMPOSER_READY_MS;
+    while (!opts.ready() && waitedMs < readyMs && !target.isDead) {
+      await sleep(POLL_MS);
+      waitedMs += POLL_MS;
+    }
+    if (watch) before = composer();
+  } else if (watch) {
     const readyMs = opts.readyMs ?? COMPOSER_READY_MS;
     while ((before = composer()) === null && waitedMs < readyMs && !target.isDead) {
       await sleep(POLL_MS);
@@ -107,8 +124,9 @@ export async function typeAndSubmit(target: SubmitTarget, text: string, opts: Su
   }
   if (target.isDead) return { submitted: null, retried: false, waitedMs };
   target.write(Buffer.from([0x0d]));
-  // Nothing to compare with: the composer never showed (a dialog, a boot that outran readyMs).
-  if (!watch || before === null) return { submitted: null, retried: false, waitedMs };
+  const confirmed = opts.blind ? undefined : opts.confirmed;
+  // Nothing to compare with: the composer never showed (a dialog, a boot that outran readyMs) and no event to wait for.
+  if (!confirmed && (!watch || before === null)) return { submitted: null, retried: false, waitedMs };
 
   const settleMs = opts.settleMs ?? SUBMIT_SETTLE_MS;
   // What shows while our text is still in the composer: its first words, or the chip a long paste collapses to.
@@ -120,6 +138,8 @@ export async function typeAndSubmit(target: SubmitTarget, text: string, opts: Su
     for (let t = 0; t < settleMs; t += POLL_MS) {
       await sleep(POLL_MS);
       if (target.isDead) return true;
+      if (confirmed?.()) return true;
+      if (!watch || before === null) continue;
       const now = composer();
       // Empty, back to what it held before we typed, or gone (a dialog opened): the CR took. A draft
       // someone left there goes out with our text, so the composer empties rather than returning to it.
@@ -130,6 +150,9 @@ export async function typeAndSubmit(target: SubmitTarget, text: string, opts: Su
     return false;
   };
   if (await movedOn()) return { submitted: true, retried: false, waitedMs };
+  // No event and nothing on screen to judge by: a second Enter could send a draft someone left — do not guess.
+  if (!watch || before === null) return { submitted: null, retried: false, waitedMs };
+  // The text is still in the composer — but if the agent is mid-turn it was queued, and that is fine.
   target.write(PASTE_END);
   await sleep(SUBMIT_GAP_MS);
   target.write(Buffer.from([0x0d]));

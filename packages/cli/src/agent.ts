@@ -18,47 +18,16 @@ export const AGENTS = {
     settingsPath: resolve(process.env.HOME || '/tmp', '.claude', 'settings.json'),
     metaKey: 'claudeSessionId',
     lastMetaKey: 'claudeLastSessionId',
-    hooks: [
-      {
-        event: 'SessionStart',
-        matcher: '',
-        command: resolve(__dirname, '..', 'scripts', 'ttym-claude-hook.sh'),
-      },
-      // Turn start. Without it, claudeActive was set once at SessionStart and
-      // cleared by the first Stop — the liveness stamp then never refreshed
-      // and agent activity was invisible from the second turn on.
-      {
-        event: 'UserPromptSubmit',
-        matcher: '',
-        command: resolve(__dirname, '..', 'scripts', 'ttym-claude-activity-hook.sh'),
-      },
-      // The same script for what happens inside a turn (it reads the event from the payload):
-      // tool calls keep a long turn's liveness fresh — it aged out at fifteen minutes mid-work —
-      // and PermissionRequest says a prompt is up, bypassPermissions panes included. A subagent's
-      // end closes its own prompt. Notification is the older versions' only word for a prompt.
-      ...['PostToolUse', 'PostToolUseFailure', 'PermissionRequest', 'Notification', 'SubagentStop'].map((event) => ({
-        event,
-        matcher: '',
-        command: resolve(__dirname, '..', 'scripts', 'ttym-claude-activity-hook.sh'),
-      })),
-      {
-        event: 'Stop',
-        matcher: '',
-        command: `${resolve(__dirname, '..', 'scripts', 'ttym-claude-stop-hook.sh')} Stop`,
-      },
-      // A turn that ends without an answer still has to end the wait. Without
-      // these, `await` on a failed or closed session blocks until its timeout.
-      {
-        event: 'StopFailure',
-        matcher: '',
-        command: `${resolve(__dirname, '..', 'scripts', 'ttym-claude-stop-hook.sh')} StopFailure`,
-      },
-      {
-        event: 'SessionEnd',
-        matcher: '',
-        command: `${resolve(__dirname, '..', 'scripts', 'ttym-claude-stop-hook.sh')} SessionEnd`,
-      },
-    ],
+    // One script for every event (scripts/ttym-agent-hook.sh): it names the event from the payload and the agent's
+    // pid, and spools when the server is away. The server's state machine (agent-state.ts) decides what each means.
+    // Interrupt (Esc), StopFailure (API error) and Pre/PostCompact were measured on 2.1.346; PreToolUse is left out —
+    // it would run before every tool call and PostToolUse already says a turn is alive.
+    hooks: ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest', 'Notification',
+      'SubagentStop', 'Stop', 'StopFailure', 'Interrupt', 'PreCompact', 'PostCompact', 'SessionEnd'].map((event) => ({
+      event,
+      matcher: '',
+      command: `${resolve(__dirname, '..', 'scripts', 'ttym-agent-hook.sh')} claude`,
+    })),
     resumeArgs: (sid) => ['claude', '--resume', sid],
     resumeFlagsEnv: 'TTYM_CLAUDE_RESUME_FLAGS',
     resumeFlagsConfig: 'agent-claude-resume-flags',
@@ -73,23 +42,15 @@ export const AGENTS = {
     settingsPath: resolve(process.env.CODEX_HOME || resolve(process.env.HOME || '/tmp', '.codex'), 'hooks.json'),
     metaKey: 'codexSessionId',
     lastMetaKey: 'codexLastSessionId',
-    hooks: [
-      // 인라인 명령이 아니라 스크립트인 이유: Codex 는 SessionStart hook 의
-      // stdout 을 자기 JSON 으로 읽는다. 예전 명령이 부르던 `ttym meta` 는
-      // 세션 메타를 stdout 에 찍었고, 올바른 JSON이지만 스키마가 달라
-      // "invalid session start JSON output" 이 매번 났다. 스크립트는 아무것도
-      // 출력하지 않는다.
-      {
-        event: 'SessionStart',
-        matcher: '',
-        command: resolve(__dirname, '..', 'scripts', 'ttym-codex-hook.sh'),
-      },
-      {
-        event: 'Stop',
-        matcher: '',
-        command: resolve(__dirname, '..', 'scripts', 'ttym-codex-stop-hook.sh'),
-      },
-    ],
+    // 인라인 명령이 아니라 스크립트인 이유: Codex 는 SessionStart hook 의 stdout 을 자기 JSON 으로 읽는다.
+    // 예전 명령이 부르던 `ttym meta` 는 세션 메타를 stdout 에 찍었고 "invalid session start JSON output" 이 매번 났다.
+    // ttym-agent-hook.sh 는 Codex 에게 아무것도 출력하지 않는다. 훅이 공유 app-server에서 돌아 pid로는 창을
+    // 못 가리므로 pid 없이 보내고, 서버는 session id로 맞는 창인지 본다.
+    hooks: ['SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'Stop', 'Interrupt'].map((event) => ({
+      event,
+      matcher: '',
+      command: `${resolve(__dirname, '..', 'scripts', 'ttym-agent-hook.sh')} codex`,
+    })),
     resumeArgs: (sid) => ['codex', 'resume', sid],
     resumeFlagsEnv: 'TTYM_CODEX_RESUME_FLAGS',
     resumeFlagsConfig: 'agent-codex-resume-flags',
@@ -150,8 +111,11 @@ function hookScriptOf(command: string): string {
 
 /** The old inline `… | xargs ttym meta $TTYM_SESSION_ID --codex-session {}` hooks. Still ours (uninstall removes them),
  *  but not current: they stamp *LastStartedAt, which made every pane that ever ran Codex read as Codex. Install replaces them. */
+const LEGACY_SCRIPTS = new Set(['ttym-claude-hook.sh', 'ttym-claude-activity-hook.sh', 'ttym-claude-stop-hook.sh', 'ttym-codex-hook.sh', 'ttym-codex-stop-hook.sh']);
+
 export function isLegacyHook(command, cfg) {
-  return (cfg.metaKey === 'claudeSessionId'
+  return LEGACY_SCRIPTS.has(hookScriptOf(command))
+    || (cfg.metaKey === 'claudeSessionId'
       && command.includes('TTYM_SESSION_ID')
       && (command.includes('--claude-session') || command.includes('--clear-claude-session')))
     || (cfg.metaKey === 'codexSessionId'

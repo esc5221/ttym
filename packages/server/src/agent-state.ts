@@ -60,6 +60,7 @@ export interface Instance {
   inFlight?: InFlight;
   bgShell?: boolean;    // Claude status `shell`: resting, a background shell still runs
   statusAt?: number;    // statusUpdatedAt of the last status record applied
+  record?: 'busy' | 'idle' | 'waiting' | 'shell';  // what that record said
   idleSince?: number;   // status said idle/shell while a turn was open (a Stop should follow at once)
 }
 
@@ -147,7 +148,7 @@ export function reduce(s: PaneState, e: Ev): PaneState {
       if (!i || i.pid !== e.pid || i.kind !== 'claude') return s;
       // A record older than what we already know says nothing new (hooks arrive ~30 ms before the record).
       if (e.updatedAt !== undefined && i.statusAt !== undefined && e.updatedAt < i.statusAt) return s;
-      let n: Instance = { ...i, ...(e.updatedAt !== undefined ? { statusAt: e.updatedAt } : {}) };
+      let n: Instance = { ...i, ...(e.updatedAt !== undefined ? { statusAt: e.updatedAt } : {}), ...(e.status ? { record: e.status } : {}) };
       const stale = e.updatedAt !== undefined && n.turn && e.updatedAt < n.turn.startedAt;
       switch (e.status) {
         case 'busy':
@@ -184,6 +185,10 @@ export function reduce(s: PaneState, e: Ev): PaneState {
       if (!i) return s;
       if (i.turn && i.idleSince !== undefined && e.at - i.idleSince >= STOP_GRACE_MS) {
         return closeTurn(s, i, e.at, 'lost', 'no Stop after the agent went idle');
+      }
+      // Compacting with the record idle for a while: PostCompact was lost or overtaken (hooks race each other).
+      if (i.phase === 'compacting' && (i.record === 'idle' || i.record === 'shell') && e.at - i.since >= 5_000) {
+        return { ...s, instance: phase(i, i.turn ? 'running' : 'idle', e.at, 'tick') };
       }
       if (i.kind !== 'claude' && i.phase === 'booting' && e.quietFor !== undefined && e.quietFor >= CODEX_QUIET_MS
           && e.at - i.since >= e.quietFor - 0) {
@@ -244,7 +249,17 @@ function onHook(s: PaneState, e: HookEv): PaneState {
     case 'UserPromptSubmit': {
       // A new prompt while an earlier turn is still open: that one ended without its own Stop.
       let st: PaneState = { ...s, instance: n };
-      if (n.turn && n.turn.id !== (e.turnId ?? null)) st = closeTurn(st, n, e.at, 'lost', 'next prompt arrived');
+      // Same turn, said twice: a turn seen without an id (the record said busy, or an old hook script) takes the id
+      // of the first prompt hook that names one. Only a different named turn means the earlier one ended unseen.
+      if (n.turn && n.turn.id !== null && e.turnId !== undefined && n.turn.id !== e.turnId) st = closeTurn(st, n, e.at, 'lost', 'next prompt arrived');
+      else if (n.turn) {
+        const t = n.turn;
+        const merged = { ...t, id: t.id ?? e.turnId ?? null, ...(e.prompt ? { prompt: e.prompt.slice(0, 200) } : {}),
+          origin: e.prompt?.startsWith('<task-notification>') ? 'agent' as const : t.origin === 'unknown' ? 'prompt' as const : t.origin };
+        const next = { ...phase(n, 'running', e.at, 'hook'), turn: merged, bgShell: false };
+        delete next.waiting; delete next.idleSince;
+        return { ...st, instance: next };
+      }
       const cur = st.instance!;
       const prompt = (e.prompt ?? '').slice(0, 200);
       const turn: Turn = {

@@ -44,6 +44,7 @@ export class AgentTracker {
   private views = new Map<number, AgentView>();
   private queues = new Map<number, Promise<void>>();
   private lastStatus = new Map<number, string>();
+  private prompts = new Map<number, Array<{ at: number; prompt: string }>>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private watcher: FSWatcher | null = null;
   private soon: ReturnType<typeof setTimeout> | null = null;
@@ -84,6 +85,11 @@ export class AgentTracker {
   }
 
   private apply(id: number, ev: Ev) {
+    if (ev.type === 'hook' && ev.name === 'UserPromptSubmit' && !ev.agentId) {
+      const list = (this.prompts.get(id) ?? []).filter((p) => ev.at - p.at < 60_000);
+      list.push({ at: ev.at, prompt: ev.prompt ?? '' });
+      this.prompts.set(id, list.slice(-8));
+    }
     const before = this.states.get(id) ?? EMPTY;
     const after = reduce(before, ev);
     if (after !== before) this.states.set(id, after);
@@ -91,7 +97,9 @@ export class AgentTracker {
     if (before.instance?.turn && !after.instance?.turn && after.lastTurn && after.lastTurn !== before.lastTurn) {
       this.deps.onTurnEnd?.(id, { turnId: after.lastTurn.id, startedAt: before.instance.turn.startedAt, outcome: after.lastTurn.outcome, hook: ev.type === 'hook' ? ev : null });
     } else if (ev.type === 'hook' && (ev.name === 'Stop' || ev.name === 'StopFailure' || ev.name === 'SessionEnd' || ev.name === 'Interrupt') && !ev.agentId
-               && !before.instance?.turn) {
+               && !before.instance?.turn
+               // the same end said twice (an old hook script beside the new one, a retried curl): not a second turn
+               && !(before.lastTurn && ev.at - before.lastTurn.at < 3_000 && (ev.turnId === undefined || ev.turnId === before.lastTurn.id))) {
       // A turn end for a turn we never saw open (hook-only Codex, an old script, a server restart mid-turn).
       this.deps.onTurnEnd?.(id, { turnId: ev.turnId ?? null, startedAt: null, outcome: ev.name === 'Stop' ? 'done' : ev.name === 'StopFailure' ? 'error' : ev.name === 'Interrupt' ? 'interrupted' : 'ended', hook: ev });
     }
@@ -112,10 +120,12 @@ export class AgentTracker {
   }
 
   state(id: number): PaneState { return this.states.get(id) ?? EMPTY; }
+  /** Prompts the agent took (UserPromptSubmit) since `t` — how deliver knows its text went in, without the screen. */
+  promptsSince(id: number, t: number): string[] { return (this.prompts.get(id) ?? []).filter((p) => p.at >= t).map((p) => p.prompt); }
   busy(id: number): string | null { return busyReason(this.state(id)); }
   all(): AgentView[] { return this.deps.sessions().map((s) => this.view(s.id)); }
 
-  forget(id: number) { this.states.delete(id); this.views.delete(id); this.queues.delete(id); this.lastStatus.delete(id); }
+  forget(id: number) { this.states.delete(id); this.views.delete(id); this.queues.delete(id); this.lastStatus.delete(id); this.prompts.delete(id); }
 
   /** One pass of level readings for every pane. Never overlaps itself. */
   async reconcile(): Promise<void> {
@@ -151,7 +161,8 @@ export class AgentTracker {
 // ───── hook payloads → events ─────
 
 /** The body ttym-agent-hook.sh sends (and spools): the agent's own hook input, trimmed, plus its pid. */
-export function hookEventFrom(body: Record<string, unknown>, at: number): HookEv | null {
+/** `at` is when the server received it; a spooled event (bodyTime) keeps the time the hook wrote — second-grained. */
+export function hookEventFrom(body: Record<string, unknown>, at: number, bodyTime = false): HookEv | null {
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
   const name = str(body.event) ?? str(body.hook_event_name);
   const kind = body.agent === 'codex' ? 'codex' : 'claude';
@@ -159,7 +170,7 @@ export function hookEventFrom(body: Record<string, unknown>, at: number): HookEv
     'Notification', 'SubagentStop', 'Stop', 'StopFailure', 'Interrupt', 'PreCompact', 'PostCompact', 'SessionEnd']);
   if (!name || !valid.has(name)) return null;
   const pid = typeof body.pid === 'number' && body.pid > 1 ? body.pid : undefined;
-  const t = typeof body.at === 'number' && body.at > 0 ? body.at : at;
+  const t = bodyTime && typeof body.at === 'number' && body.at > 0 ? body.at : at;
   const inFlight = body.inFlight && typeof body.inFlight === 'object'
     ? { tasks: Number((body.inFlight as Record<string, unknown>).tasks) || 0, crons: Number((body.inFlight as Record<string, unknown>).crons) || 0 }
     : undefined;

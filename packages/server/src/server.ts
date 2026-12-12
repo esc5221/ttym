@@ -326,6 +326,27 @@ async function submitAgentOf(session: Session, meta: Record<string, unknown>, tr
 /** Ends the await a turn answered (server main): the turn's start says whether it is that await's turn. */
 type SettleTurn = (id: number, end: { startedAt: number | null; outcome: string; hook: HookEv | null }, report?: StopReport) => void;
 
+/**
+ * How deliver uses the state machine: wait while the agent boots, and take its UserPromptSubmit carrying our text
+ * as the proof the prompt went in (the screen is only the fallback for agents without that hook).
+ */
+function deliverChecks(tracker: AgentTracker | undefined, id: number, text: string, since: number) {
+  if (!tracker) return {};
+  const squash = (t: string) => t.replace(/\s+/g, '');
+  const head = squash(text).slice(0, 40);
+  return {
+    ready: () => tracker.view(id).agent?.phase !== 'booting',
+    confirmed: head ? () => tracker.promptsSince(id, since).some((p) => { const q = squash(p); return q.includes(head) || (q.length >= 12 && head.includes(q.slice(0, 40))); }) : undefined,
+  };
+}
+
+/** An agent on a permission prompt or a question reads Enter as "pick the highlighted answer": typing is refused. */
+function refusedFor(tracker: AgentTracker | undefined, id: number, sleeping: boolean): string | null {
+  if (!tracker || sleeping) return null;
+  const a = tracker.view(id).agent;
+  return a?.phase === 'waiting' ? `the agent is waiting for an answer (${a.waiting?.for ?? 'input'}) — answer it first` : null;
+}
+
 /** The reply a Stop hook carried, for the turn end the state machine is about to report (keyed by pane). */
 const pendingReports = new Map<number, StopReport>();
 
@@ -583,8 +604,11 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
         json(400, { error: 'invalid body' }); return;
       }
 
+      const refused = submit === 'cr' ? refusedFor(tracker, id, Boolean(sleeper?.stateOf(id))) : null;
+      if (refused) { json(409, { error: refused, waiting: tracker?.view(id).waiting ?? null }); return; }
       // Mark before writing: output that arrives between the two would
       // otherwise fall outside the range and be dropped from the transcript.
+      const sentAt = Date.now();
       const interaction = interactions.start(session, prompt);
       // Interactive TUIs read Enter as CR; a shell wants LF. Neither is right
       // for both, so the caller says which, defaulting to the agent case.
@@ -596,6 +620,7 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
         submit: submit === 'lf' ? 'lf' : submit === 'cr' ? 'cr' : 'none',
         agent: agent,
         blind: Boolean(sleeper?.stateOf(id)),
+        ...(agent ? deliverChecks(tracker, id, prompt, sentAt) : {}),
       });
       // Still in the composer after the retry: no turn will start, and no Stop will come.
       if (typed.submitted === false) {
@@ -896,7 +921,12 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
       void manager.getMeta(id).catch(() => ({})).then(async (meta) => {
         const agent = await submitAgentOf(session, meta as Record<string, unknown>, tracker);
         const how = submit === 'auto' ? (agent ? 'cr' : 'lf') : submit as 'cr' | 'lf' | 'none';
-        const typed = await typeAndSubmit(session, data as string, { submit: how, agent, blind: Boolean(sleeper?.stateOf(id)) });
+        const sleeping = Boolean(sleeper?.stateOf(id));
+        const refused = how === 'cr' ? refusedFor(tracker, id, sleeping) : null;
+        if (refused) { json(409, { error: refused, waiting: tracker?.view(id).waiting ?? null }); return; }
+        const sentAt = Date.now();
+        const typed = await typeAndSubmit(session, data as string, { submit: how, agent, blind: sleeping,
+          ...(agent && how === 'cr' ? deliverChecks(tracker, id, data as string, sentAt) : {}) });
         log(`HTTP SEND session=${id} len=${(data as string).length} submit=${how}${typed.waitedMs ? ` waited=${typed.waitedMs}ms` : ''}${typed.retried ? ' retried' : ''}${typed.submitted === false ? ' stuck' : ''}`);
         json(200, { ok: true, submit: how, ...typed });
       });
@@ -2831,7 +2861,7 @@ export async function createServer(port: number): Promise<TtymServer> {
       if (!line.trim()) continue;
       try {
         const { pane, body } = JSON.parse(line) as { pane: number; body: Record<string, unknown> };
-        const ev = hookEventFrom(body, Date.now());
+        const ev = hookEventFrom(body, Date.now(), true);
         if (ev && manager.get(pane)) { await tracker.ingest(pane, ev); n++; }
       } catch { /* one bad line is not the rest */ }
     }

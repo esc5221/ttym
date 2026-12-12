@@ -127,6 +127,11 @@ export async function cmdSendAddr() {
   const target = await resolveAddress(port, token);
   const result = await fetchPost(port, `/api/sessions/${target.sessionId}/send`, body);
   if (hasFlag('--json')) return printOutput(result, true);
+  // The agent is on a permission prompt or a question: Enter would pick an answer, so the server did not type.
+  if (result?.error) {
+    console.error(`not sent to ${target.label}: ${result.error}`);
+    process.exit(EXIT.FAIL);
+  }
   if (result?.submitted === false) {
     console.error(`sent to ${target.label}, but the text is still in its composer (Enter retried once) — check: ttym screen ${token}`);
     process.exit(EXIT.FAIL);
