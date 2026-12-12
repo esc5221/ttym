@@ -49,6 +49,7 @@ export class AgentTracker {
   private watcher: FSWatcher | null = null;
   private soon: ReturnType<typeof setTimeout> | null = null;
   private running = false;
+  private readonly startedAt = Date.now();
   private readonly home: string;
 
   constructor(private deps: TrackerDeps) {
@@ -148,7 +149,8 @@ export class AgentTracker {
             await this.ingest(s.id, { type: 'status', at, pid: found.pid, status: rec.status, waitingFor: rec.waitingFor, ...(rec.updatedAt !== undefined ? { updatedAt: rec.updatedAt } : {}) });
           }
         }
-        const quietFor = s.lastOutputAt ? at - s.lastOutputAt : undefined;
+        // no output since this server started (lastOutputAt 0): quiet for at least that long
+        const quietFor = at - (s.lastOutputAt || this.startedAt);
         await this.ingest(s.id, { type: 'tick', at, ...(quietFor !== undefined ? { quietFor } : {}) });
         this.publish(s.id);   // sleep changes come from the sleeper, not an event
       }));
