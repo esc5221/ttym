@@ -191,7 +191,7 @@ export function reduce(s: PaneState, e: Ev): PaneState {
         return { ...s, instance: phase(i, i.turn ? 'running' : 'idle', e.at, 'tick') };
       }
       if (i.kind !== 'claude' && i.phase === 'booting' && e.quietFor !== undefined && e.quietFor >= CODEX_QUIET_MS
-          && e.at - i.since >= e.quietFor - 0) {
+          && e.at - i.since >= CODEX_QUIET_MS) {
         return { ...s, instance: phase(i, 'idle', e.at, 'tick') };
       }
       if (i.phase === 'booting' && i.source === 'process' && e.at - i.since >= BOOT_SILENT_MS) {
