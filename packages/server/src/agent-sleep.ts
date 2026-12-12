@@ -338,6 +338,30 @@ export function resumeArgsFromWords(words: readonly string[]): string[] {
   return dedupeFlags(out);
 }
 
+/** How `ttym agent relaunch` changes a launch line: another --model, a --settings file added and/or others dropped. */
+export interface LaunchEdit { model?: string; addSettings?: string; removeSettings?: string[] }
+
+/**
+ * The flags with the edit applied: every --model (and --model=) goes and the new one is appended; a --settings whose
+ * value is in removeSettings goes; addSettings is appended once. Everything else keeps its place.
+ */
+export function editLaunchArgs(words: readonly string[], edit: LaunchEdit): string[] {
+  const drop = new Set(edit.removeSettings ?? []);
+  if (edit.addSettings) drop.add(edit.addSettings);
+  const out: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const t = words[i]!;
+    if (edit.model && (t === '--model' || t === '-m')) { i++; continue; }
+    if (edit.model && t.startsWith('--model=')) continue;
+    if (t === '--settings' && drop.has(words[i + 1] ?? '')) { i++; continue; }
+    if (t.startsWith('--settings=') && drop.has(t.slice('--settings='.length))) continue;
+    out.push(t);
+  }
+  if (edit.addSettings) out.push('--settings', edit.addSettings);
+  if (edit.model) out.push('--model', edit.model);
+  return out;
+}
+
 /**
  * 대화형 에이전트인가. `claude auth login`·`codex login` 같은 서브커맨드와 `claude -p`는
  * 같은 바이너리지만 재우고 되살릴 대화가 없다. 에이전트로 잡으면 그 인자가 resume 플래그로
@@ -849,14 +873,9 @@ export class AgentSleeper {
   async restart(id: number): Promise<{ ok: true; before: number; after: number | null } | { ok: false; error: string }> {
     const l = this.live.get(id);
     if (l && l.state.state !== 'failed') return { ok: false, error: 'asleep — its next wake starts the installed version' };
-    const session = this.deps.sessions.get(id);
-    if (!session || session.isDead) return { ok: false, error: 'not found' };
-    const agent = findAgentProcess(await this.deps.listProcesses(), session.childPid);
-    if (!agent) return { ok: false, error: 'no agent process under this pane' };
-    const typed = composerText(session.screenTail(session.rows), agent.kind);
-    if (typed === null) return { ok: false, error: 'no prompt line on screen (a dialog, a menu, bash mode?)' };
-    const sinceInput = this.now() - session.lastInputAt;
-    if (session.lastInputAt && sinceInput < RESTART_QUIET_MS) return { ok: false, error: `in use (typed ${Math.round(sinceInput / 1000)}s ago)` };
+    const pre = await this.restartRefusal(id);
+    if (!pre.ok) return pre;
+    const { session, agent } = pre;
 
     const slept = await this.sleep(id, 'manual');
     if (!slept.ok) return slept;
@@ -865,6 +884,61 @@ export class AgentSleeper {
     const now = findAgentProcess(await this.deps.listProcesses(), session.childPid);
     this.deps.log(`RESTART session=${id} pid ${agent.pid} → ${now?.pid ?? '?'}`);
     return { ok: true, before: agent.pid, after: now?.pid ?? null };
+  }
+
+  /** What restart and relaunch both check before taking an agent down: a running agent with its prompt line on
+   *  screen (sleep's Ctrl-C clears the composer, and a dialog or menu would eat the keys) and no typing just now. */
+  private async restartRefusal(id: number): Promise<{ ok: true; session: Session; agent: ProcInfo & { kind: AgentKind } } | { ok: false; error: string }> {
+    const session = this.deps.sessions.get(id);
+    if (!session || session.isDead) return { ok: false, error: 'not found' };
+    const agent = findAgentProcess(await this.deps.listProcesses(), session.childPid);
+    if (!agent) return { ok: false, error: 'no agent process under this pane' };
+    const typed = composerText(session.screenTail(session.rows), agent.kind);
+    if (typed === null) return { ok: false, error: 'no prompt line on screen (a dialog, a menu, bash mode?)' };
+    const sinceInput = this.now() - session.lastInputAt;
+    if (session.lastInputAt && sinceInput < RESTART_QUIET_MS) return { ok: false, error: `in use (typed ${Math.round(sinceInput / 1000)}s ago)` };
+    return { ok: true, session, agent: agent as ProcInfo & { kind: AgentKind } };
+  }
+
+  /**
+   * Take a running agent down and bring the same conversation back up with edited launch flags (ttym agent relaunch:
+   * another --model, a --settings file added or dropped). The flags are the pane's launch line from then on, so the
+   * next sleep/wake keeps them. Same checks as restart; sleep refuses a busy agent or unsent text. If the new flags do
+   * not come up and no agent is left under the shell, the old flags are put back the same way (rolledBack).
+   */
+  async relaunch(id: number, edit: LaunchEdit): Promise<
+    { ok: true; before: string[]; after: string[]; pid: number | null } | { ok: false; error: string; rolledBack?: boolean; before?: string[]; after?: string[] }> {
+    const l0 = this.live.get(id);
+    if (l0 && l0.state.state !== 'failed') return { ok: false, error: `asleep (${l0.state.state}) — wake it first` };
+    const pre = await this.restartRefusal(id);
+    if (!pre.ok) return pre;
+    const { session } = pre;
+    const slept = await this.sleep(id, 'manual');
+    if (!slept.ok) return slept;
+    const l = this.live.get(id);
+    if (!l) return { ok: false, error: 'went to sleep but the record is gone' };
+    const before = !l.state.args?.length ? [] : l.state.argsExact ? resumeArgsFromWords(l.state.args) : resumeArgsFrom(['_', ...l.state.args].join(' '));
+    const after = editLaunchArgs(before, edit);
+    const old = { ...l.state };
+    l.state = { ...l.state, args: after, argsExact: true };
+    await this.deps.sessions.setMeta(id, { agentSleep: l.state });
+    this.deps.log(`RELAUNCH session=${id} ${before.join(' ')} → ${after.join(' ')}`);
+    const woke = await this.wake(id, 'manual');
+    if (woke.ok) {
+      const now = findAgentProcess(await this.deps.listProcesses(), session.childPid);
+      return { ok: true, before, after, pid: now?.pid ?? null };
+    }
+    // The new line did not come up. Only with no agent under the shell is it safe to type the old one: anything
+    // still running there would take the resume line as a prompt.
+    const left = findAgentProcess(await this.deps.listProcesses(), session.childPid);
+    if (left || session.isDead) return { ok: false, error: `new flags did not come up: ${woke.error}`, rolledBack: false, before, after };
+    this.live.delete(id);
+    session.freeze(session.viewerSnapshot());
+    this.install(id, session, { ...old, state: 'sleeping', since: this.now() });
+    await this.deps.sessions.setMeta(id, { agentSleep: this.live.get(id)!.state });
+    const back = await this.wake(id, 'manual');
+    this.deps.log(`RELAUNCH session=${id} rolled back: ${back.ok ? 'old flags up' : back.error}`);
+    return { ok: false, error: `new flags did not come up: ${woke.error}`, rolledBack: back.ok, before, after };
   }
 
   /** A session ended: forget it. */

@@ -216,6 +216,7 @@ ttym agent wake <addr>         # 지금 깨우기 (입력·send·await가 오면
 ttym agent status              # 자는 pane 목록 + 돌려받은 RAM
 ttym agent dismiss <addr>      # resume 실패 표시(하단 알약)만 지우기. 웹 알약의 ✕ · restore도 같은 일
 ttym agent restart --stale     # claude·codex 업데이트 후: 옛 버전으로 도는 것을 같은 대화로 다시 띄움
+ttym agent relaunch <addr> --model <m> [--route relay|direct]   # 같은 대화를 다른 모델로 다시 띄움
 ```
 
 - `agent restart`(<addr>... | --stale, --dry-run): sleep + wake를 한 pane씩. 깨어 있는 pane만 대상이고, 자는 pane은
@@ -224,6 +225,11 @@ ttym agent restart --stale     # claude·codex 업데이트 후: 옛 버전으�
   건너뛰는 것: sleep이 거절하는 것 전부, 입력창에 안 보낸 글자(Ctrl-C가 지운다. `composerText`), 30초 안의 입력,
   transcript가 아직 없는 대화(메시지 0개 — 내리면 resume할 게 없다), 명령을 친 pane 자신.
   내렸는데 못 올라오면 거기서 멈춘다. 모델은 안 바꾼다 — resume은 그 대화의 모델을 유지한다.
+- `agent relaunch`: restart와 같은 판정(입력칸 빔·30초 조용·턴 없음) 뒤 sleep → 깨울 때 실행 줄만 고쳐서(`editLaunchArgs`:
+  `--model` 교체, `--settings <경로 파일>` 넣기/빼기) resume. 고친 줄이 그 칸의 실행 줄이 되므로 다음 재우기·깨우기도 그대로다
+  (그 자리 `/model`은 재시작 때 첫 모델로 돌아간다 — 실측 2.1.339). 새 줄이 안 뜨고 셸에 에이전트가 없으면 옛 줄로 되돌린다(`rolledBack`).
+  CLI가 모르는 모델 이름은 내리기 전에 거절한다(Claude는 아무 이름이나 받고 첫 요청에서야 실패). GPT는 `~/.claude/routes/relay.json`
+  (gpt-route 중계, `~/claude-work/gpt-route`)을 같이 붙인다. API `POST /api/sessions/:id/relaunch {model, addSettings, removeSettings}`.
 - 자동: **기본 켜짐, 1시간**. 설정(agents 탭)에서 on/off와 10m·30m·1h·2h. config 키 `agent-sleep-after` —
   키가 없으면 기본값(1h), `off`/`never`/`0`이면 끔. 입력·출력이 그 시간 동안 없고 아래 "바쁨" 신호가 없을 때만.
   한 번에 3개, 3초 간격. pin 같은 수동 예외는 없다 — 에이전트가 스스로 말하는 것으로 판단한다.

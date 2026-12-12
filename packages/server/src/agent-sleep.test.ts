@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AgentSleeper, WakeSlots, busyChildOf, claudePromptUp, composerText, findAgentProcess, isInteractiveAgent, isPassiveInput, parseSleepAfter, rejoinSplitWords, resumeArgsFrom, turnIsStale, type AgentStatusFile, type ProcInfo, type SleepState } from './agent-sleep.js';
+import { AgentSleeper, WakeSlots, busyChildOf, claudePromptUp, composerText, findAgentProcess, isInteractiveAgent, isPassiveInput, parseSleepAfter, rejoinSplitWords, resumeArgsFrom, turnIsStale, type AgentStatusFile, type ProcInfo, type SleepState, editLaunchArgs } from './agent-sleep.js';
 import type { Session } from './session.js';
 import type { ScreenRun } from '@ttym/protocol';
 
@@ -770,6 +770,84 @@ describe('agent restart (run the installed binary)', () => {
     expect(await h.sleeper.sleep(1, 'manual')).toEqual({ ok: true });
     expect(await h.sleeper.agents()).toEqual([{ sessionId: 1, kind: 'claude', pid: null, sleeping: true }]);
     expect(await h.sleeper.restart(1)).toEqual({ ok: false, error: 'asleep — its next wake starts the installed version' });
+  });
+});
+
+describe('relaunch (ttym agent relaunch: same conversation, edited launch flags)', () => {
+  let h: ReturnType<typeof harness>;
+  afterEach(() => h?.cleanup());
+
+  it('edits the launch line: every --model goes, the new one is appended; route files come and go', () => {
+    expect(editLaunchArgs(['--model', 'haiku', '--dangerously-skip-permissions'], { model: 'sonnet' }))
+      .toEqual(['--dangerously-skip-permissions', '--model', 'sonnet']);
+    expect(editLaunchArgs(['--model=haiku', '-n', 'x'], { model: 'gpt-6.2-astra', addSettings: '/r/relay.json' }))
+      .toEqual(['-n', 'x', '--settings', '/r/relay.json', '--model', 'gpt-6.2-astra']);
+    // dropping the route file keeps any other --settings
+    expect(editLaunchArgs(['--settings', '/p/own.json', '--settings', '/r/relay.json', '--model', 'gpt-6.2-astra'],
+      { model: 'opus', removeSettings: ['/r/relay.json'] })).toEqual(['--settings', '/p/own.json', '--model', 'opus']);
+    // adding a file that is already there does not double it
+    expect(editLaunchArgs(['--settings', '/r/relay.json'], { addSettings: '/r/relay.json' })).toEqual(['--settings', '/r/relay.json']);
+  });
+
+  it('takes the agent down and resumes it with the new flags, which stay the launch line', async () => {
+    let pid: number | null = AGENT;
+    h = harness({ procs: () => (pid ? [{ ...claudeProc(), pid }] : []), readArgv: async () => ['claude', '--model', 'haiku', '--dangerously-skip-permissions'] });
+    let presses = 0;
+    h.session.writeRaw = (d) => {
+      const text = d.toString('latin1');
+      h.session.raw.push(text);
+      if (text === '\x03' && ++presses === 2) pid = null;
+      if (text.includes('ttym agent resume')) setTimeout(() => { pid = 303; h.agentStarted(); }, 5);
+    };
+    const r = await h.sleeper.relaunch(1, { model: 'sonnet' });
+    expect(r).toEqual({ ok: true, before: ['--model', 'haiku', '--dangerously-skip-permissions'], after: ['--dangerously-skip-permissions', '--model', 'sonnet'], pid: 303 });
+    expect(h.session.raw.at(-1)).toBe('PORT=7692 ttym agent resume claude --dangerously-skip-permissions --model sonnet\r');
+    expect(h.meta().agentSleep).toBeNull();
+    expect(h.session.isFrozen).toBe(false);
+  });
+
+  it('puts the old flags back when the new ones do not come up and nothing is left under the shell', async () => {
+    let pid: number | null = AGENT;
+    h = harness({ procs: () => (pid ? [{ ...claudeProc(), pid }] : []), readArgv: async () => ['claude', '--model', 'haiku'] });
+    let presses = 0;
+    h.session.writeRaw = (d) => {
+      const text = d.toString('latin1');
+      h.session.raw.push(text);
+      if (text === '\x03' && ++presses === 2) pid = null;
+      // the new line exits at once (bad flag); the old one comes up
+      if (text.includes('--model haiku')) setTimeout(() => { pid = 404; h.agentStarted(); }, 5);
+    };
+    const r = await h.sleeper.relaunch(1, { model: 'no-such-model' });
+    expect(r).toMatchObject({ ok: false, rolledBack: true, after: ['--model', 'no-such-model'] });
+    const resumes = h.session.raw.filter((x) => x.includes('ttym agent resume'));
+    expect(resumes).toEqual(['PORT=7692 ttym agent resume claude --model no-such-model\r', 'PORT=7692 ttym agent resume claude --model haiku\r']);
+    expect(h.meta().agentSleep).toBeNull();
+  });
+
+  it('does not type the old line into an agent that is still up', async () => {
+    let pid: number | null = AGENT;
+    h = harness({ procs: () => (pid ? [{ ...claudeProc(), pid }] : []), readArgv: async () => ['claude', '--model', 'haiku'] });
+    let presses = 0;
+    h.session.writeRaw = (d) => {
+      const text = d.toString('latin1');
+      h.session.raw.push(text);
+      if (text === '\x03' && ++presses === 2) pid = null;
+      if (text.includes('no-such-model')) pid = 505; // a process comes up but never reports or draws a prompt
+    };
+    const r = await h.sleeper.relaunch(1, { model: 'no-such-model' });
+    // a new process is up (found by the process check) → the wake proceeds; nothing to roll back
+    expect(r.ok === true || (r as any).rolledBack === false).toBe(true);
+    expect(h.session.raw.filter((x) => x.includes('--model haiku'))).toEqual([]);
+  });
+
+  it('refuses what restart refuses', async () => {
+    h = harness();
+    h.session.tail = [[{ t: '❯ ' }, { t: 'half a prompt' }]];
+    expect(await h.sleeper.relaunch(1, { model: 'sonnet' })).toEqual({ ok: false, error: 'unsent text in the prompt (half a prompt)' });
+    h.cleanup();
+    h = harness({ status: { status: 'busy' } });
+    expect(await h.sleeper.relaunch(1, { model: 'sonnet' })).toEqual({ ok: false, error: 'agent is busy' });
+    expect(h.session.raw).toEqual([]);
   });
 });
 

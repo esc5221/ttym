@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildResumeArgs, isStale } from './agent.js';
+import { buildResumeArgs, isStale, withoutNameFlag, relaunchEdit, RELAY_ROUTE_FILE, knownClaudeModel } from './agent.js';
 
 const base = ['claude', '--resume', 'abc123'];
 
@@ -81,5 +81,30 @@ describe('agent restart: which running agents are stale', () => {
     expect(isStale('codex', { exe: codex.path, version: null }, codex)).toBe(false);
     expect(isStale('claude', { exe: '/opt/homebrew/bin/node', version: null }, { path: '/x/cli.js', version: null })).toBeNull();
     expect(isStale('claude', { exe: null, version: null }, installed)).toBeNull();
+  });
+});
+
+describe('withoutNameFlag — fork는 원본 이름을 물려받지 않는다', () => {
+  it('drops -n X, --name X and --name=X, keeps the rest', () => {
+    expect(withoutNameFlag(['-n', 'pa', '--permission-mode', 'bypassPermissions'])).toEqual(['--permission-mode', 'bypassPermissions']);
+    expect(withoutNameFlag(['--name', 'pa', '--model', 'opus'])).toEqual(['--model', 'opus']);
+    expect(withoutNameFlag(['--name=pa', '--x'])).toEqual(['--x']);
+  });
+});
+
+describe('relaunchEdit — 모델과 경로가 한 묶음으로', () => {
+  it('GPT goes on the relay route by itself; a Claude model keeps the route unless told', () => {
+    expect(relaunchEdit('gpt-6.2-astra', null)).toEqual({ model: 'gpt-6.2-astra', addSettings: RELAY_ROUTE_FILE });
+    expect(relaunchEdit('sonnet', null)).toEqual({ model: 'sonnet' });
+    expect(relaunchEdit('sonnet', 'direct')).toEqual({ model: 'sonnet', removeSettings: [RELAY_ROUTE_FILE] });
+    expect(relaunchEdit('gpt-6.2-astra', 'direct')).toEqual({ error: 'a GPT model needs the relay route' });
+    expect(relaunchEdit('opus', 'elsewhere')).toMatchObject({ error: expect.stringContaining('--route') });
+  });
+});
+
+describe('knownClaudeModel — 모르는 이름은 내리기 전에 거절', () => {
+  it('aliases and claude-<family>-<n> ids pass; anything else does not', () => {
+    for (const m of ['opus', 'Sonnet', 'haiku', 'fable', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-sonnet-5-5[1m]']) expect(knownClaudeModel(m)).toBe(true);
+    for (const m of ['claude-nope-9', 'gpt-6.2-astra', 'sonet', '', 'claude-opus']) expect(knownClaudeModel(m)).toBe(false);
   });
 });

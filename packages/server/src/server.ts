@@ -763,6 +763,25 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
     });
     return true;
   }
+  // POST /api/sessions/:id/relaunch {model?, addSettings?, removeSettings?} — down and back up on the same conversation
+  // with edited launch flags (ttym agent relaunch). 409 with {error, rolledBack} when it could not.
+  const relaunchMatch = path.match(/^\/api\/sessions\/(\d+)\/relaunch$/);
+  if (relaunchMatch && req.method === 'POST') {
+    const id = parseInt(relaunchMatch[1], 10);
+    if (!sleeper) { json(503, { error: 'sleep not available' }); return true; }
+    readBody().then(async (raw) => {
+      let b: any = {};
+      try { b = raw ? JSON.parse(raw) : {}; } catch { json(400, { error: 'bad json' }); return; }
+      const str = (v: unknown) => (typeof v === 'string' && v.trim() && !/[\s\0]/.test(v) ? v : undefined);
+      const edit = { model: str(b.model), addSettings: str(b.addSettings),
+        removeSettings: Array.isArray(b.removeSettings) ? b.removeSettings.map(str).filter(Boolean) as string[] : undefined };
+      if (!edit.model && !edit.addSettings && !edit.removeSettings?.length) { json(400, { error: 'nothing to change' }); return; }
+      const r = await sleeper.relaunch(id, edit);
+      if (r.ok) json(200, r);
+      else json(409, { ...r, sleep: sleeper.stateOf(id) });
+    });
+    return true;
+  }
   // GET /api/agent-processes — every pane with an agent: pid when running, sleeping otherwise.
   if (path === '/api/agent-processes' && req.method === 'GET') {
     if (!sleeper) { json(200, { agents: [] }); return true; }
@@ -1179,7 +1198,11 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
       const cliPath = resolve(SERVER_DIR, 'ttym');
       const port = req.socket.localPort ?? 7690;
       const cliArgs = [cliPath, 'map', 'refresh', '--json', '--port', String(port), ...(organize ? ['--organize'] : []), ...(plan ? ['--plan'] : []), ...(note.trim() ? ['--note', note.trim()] : [])];
-      execFile(process.execPath, cliArgs, { timeout: 200_000 }, (error, stdout, stderr) => {
+      // launchd가 띄운 서버는 최소 PATH라 claude 바이너리를 못 찾는다 — map 백엔드가
+      // `claude -p`일 때 이 버튼이 spawn ENOENT로 죽었다. 아래 map 타이머와 같은 보정.
+      const execPath = [process.env.PATH, `${process.env.HOME}/.local/bin`, '/opt/homebrew/bin', '/usr/local/bin']
+        .filter(Boolean).join(':');
+      execFile(process.execPath, cliArgs, { timeout: 200_000, env: { ...process.env, PATH: execPath } }, (error, stdout, stderr) => {
         mapRefreshInFlight = false;
         if (error) { json(502, { error: (stderr || error.message).trim().slice(0, 300) }); return; }
         try { json(200, JSON.parse(stdout)); } catch { json(200, { output: stdout.trim().slice(0, 300) }); }

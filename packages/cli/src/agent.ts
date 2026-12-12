@@ -127,6 +127,18 @@ function claudeTitleOf(path: string): string | null {
   } catch { return null; }
 }
 
+/** Claude flags without the session name (`-n X`, `--name X`, `--name=X`). */
+export function withoutNameFlag(flags: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < flags.length; i++) {
+    const t = flags[i]!;
+    if (t === '-n' || t === '--name') { i++; continue; }
+    if (t.startsWith('--name=')) continue;
+    out.push(t);
+  }
+  return out;
+}
+
 function shellWord(arg: string): string {
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
 }
@@ -315,6 +327,8 @@ export async function cmdAgent() {
 
   // ── restart <addr>... | --stale ──
   if (action === 'restart') return agentRestart(process.argv.slice(4));
+  // ── relaunch <addr> --model m [--route relay|direct] ──
+  if (action === 'relaunch') return agentRelaunch(process.argv.slice(4));
 
   // ── install / uninstall ──
   if (action === 'install' || action === 'uninstall') {
@@ -566,6 +580,10 @@ export async function cmdAgent() {
     let configFlags = '';
     try { configFlags = (await fetchJson(port, '/api/config'))?.values?.[cfg.resumeFlagsConfig] || ''; } catch {}
     const baseArgs = kind === 'claude' ? ['claude', '--resume', conv.id, '--fork-session'] : ['codex', 'fork', conv.id];
+    // Claude: the source's -n/--name is the source's address (xmsg resolves `claude:<name>` exactly; two sessions with
+    // one name make every send to it ambiguous). The fork starts under its own name instead of inheriting it.
+    const forkTitle = kind === 'claude' ? (readOption(args, '--title') || `${claudeTitleOf(conv.path) || conv.id.slice(0, 8)}-fork`) : null;
+    if (forkTitle) flags = [...withoutNameFlag(flags), '-n', forkTitle];
     const command = buildResumeArgs({ baseArgs, config: configFlags, env: process.env[cfg.resumeFlagsEnv] || '', extra: flags });
     const envPrefix = Object.entries(('resumeEnv' in cfg ? cfg.resumeEnv : {}) as Record<string, string>).map(([k, v]) => `${k}=${v}`);
     const line = [...envPrefix, ...command].map(shellWord).join(' ');
@@ -590,7 +608,7 @@ export async function cmdAgent() {
         if (typeof id === 'string' && id && id !== conv.id) { newId = id; break; }
       }
       if (newId) {
-        title = readOption(args, '--title') || `${claudeTitleOf(conv.path) || conv.id.slice(0, 8)}-fork`;
+        title = forkTitle;
         await new Promise((r) => setTimeout(r, 1500)); // the input box is drawn a moment after SessionStart
         await fetchPost(port, `/api/sessions/${session.id}/send`, { data: `/rename ${title}`, submit: 'cr' });
       }
@@ -631,6 +649,8 @@ export async function cmdAgent() {
   console.log('                        agent reports a background task, a scheduled wakeup, or a prompt waiting');
   console.log('  dismiss <addr>        Clear the "resume failed" notice on a pane (the shell is already live)');
   console.log('  restart (<addr>... | --stale) [--dry-run] [--json]');
+  console.log('  relaunch <addr> --model <m> [--route relay|direct] [--force] [--json]');
+  console.log('                        same conversation back up with another model; GPT models go on the relay route');
   console.log('                        Restart running agents on the same conversation (sleep + wake), so they run');
   console.log('                        the claude/codex installed now. --stale = every one older than the install.');
   console.log('                        Skips busy panes and ones with unsent text; asleep ones need nothing');
@@ -640,6 +660,73 @@ export async function cmdAgent() {
     console.log(`  ${key}    ${cfg.name}`);
   }
   process.exit(EXIT.USAGE);
+}
+
+// ───── agent relaunch ─────
+// 같은 대화를 다른 모델로 다시 띄운다. 모델과 경로(중계 설정 파일)는 실행 줄에 들어가므로 다음 재우기·깨우기도 그대로다.
+// 그 자리 `/model`은 재시작 때 첫 모델로 돌아가고 새 세션 기본값까지 바꾼다(실측 2.1.339) — 그래서 실행 줄을 바꾼다.
+
+export const RELAY_ROUTE_FILE = `${process.env.HOME}/.claude/routes/relay.json`;
+const RELAY_HEALTH = `http://127.0.0.1:${process.env.GPT_ROUTE_PORT || '18790'}/health`;
+
+/** Claude Code takes any --model at launch and only fails on the first request ("There's an issue with the selected
+ *  model"), so a name is checked before anything goes down: Claude aliases and claude-<family>-<n> ids, or a GPT model
+ *  the relay lists. */
+export const CLAUDE_ALIASES = new Set(['opus', 'sonnet', 'haiku', 'fable', 'default', 'best', 'opusplan', 'opus[1m]', 'sonnet[1m]']);
+export function knownClaudeModel(m: string): boolean {
+  return CLAUDE_ALIASES.has(m.toLowerCase()) || /^claude-(opus|sonnet|haiku|fable|mythos)-[0-9][0-9a-z.-]*(\[1m\])?$/i.test(m);
+}
+
+export function relaunchEdit(model: string, route: string | null): { model: string; addSettings?: string; removeSettings?: string[] } | { error: string } {
+  const gpt = /^gpt-/i.test(model);
+  const r = route ?? (gpt ? 'relay' : null);
+  if (r && r !== 'relay' && r !== 'direct') return { error: `--route is relay or direct, not ${r}` };
+  if (gpt && r === 'direct') return { error: 'a GPT model needs the relay route' };
+  if (r === 'relay') return { model, addSettings: RELAY_ROUTE_FILE };
+  if (r === 'direct') return { model, removeSettings: [RELAY_ROUTE_FILE] };
+  return { model };
+}
+
+async function agentRelaunch(args: string[]) {
+  const addr = args.find((a) => !a.startsWith('-') && args[args.indexOf(a) - 1] !== '--model' && args[args.indexOf(a) - 1] !== '--route');
+  const model = readOption(args, '--model');
+  const route = readOption(args, '--route') ?? null;
+  const json = hasFlag('--json');
+  if (!addr || !model) {
+    console.error('usage: ttym agent relaunch <addr> --model <m> [--route relay|direct] [--json]');
+    console.error('  the same conversation back up with another model; GPT models go on the relay route (~/.claude/routes/relay.json)');
+    process.exit(EXIT.USAGE);
+  }
+  const edit = relaunchEdit(model, route);
+  const fail = (error: string, extra: Record<string, unknown> = {}) => {
+    if (json) printOutput({ ok: false, error, ...extra }, true); else console.error(`relaunch: ${error}`);
+    process.exit(EXIT.FAIL);
+  };
+  if ('error' in edit) return fail(edit.error);
+  const gpt = /^gpt-/i.test(model);
+  if (!gpt && !knownClaudeModel(model) && !hasFlag('--force')) return fail(`unknown model ${model} (Claude aliases: opus, sonnet, haiku, fable; or claude-<family>-<n>; --force to try anyway)`);
+  if (gpt && !hasFlag('--force')) {
+    try {
+      const list: any = await fetch(RELAY_HEALTH.replace('/health', '/models'), { signal: AbortSignal.timeout(8000) }).then((r) => r.json());
+      const names = (list?.models ?? []).map((x: any) => x.model);
+      if (names.length && !names.includes(model)) return fail(`the relay has no ${model} (it has: ${names.join(', ')})`);
+    } catch { /* the health check below reports a dead relay */ }
+  }
+  if (edit.addSettings) {
+    if (!existsSync(edit.addSettings)) return fail(`no route file ${edit.addSettings} (gpt-route settings)`);
+    try {
+      const h: any = await fetch(RELAY_HEALTH, { signal: AbortSignal.timeout(6000) }).then((r) => r.json());
+      if (!h?.upstream?.ok) return fail(`GPT relay upstream is down (${h?.upstream?.status ?? h?.upstream?.error ?? '?'})`);
+    } catch { return fail('GPT relay is not answering (gpt-route status)'); }
+  }
+  const port = getPort();
+  await ensureCompatibleServer(port);
+  const a = await resolveAddress(port, addr);
+  const res: any = await fetchRequest(port, 'POST', `/api/sessions/${a.sessionId}/relaunch`, edit, 150_000);
+  if (!res?.ok) return fail(res?.error || 'relaunch failed (server predates relaunch? ttym restart)', { rolledBack: res?.rolledBack ?? null, before: res?.before, after: res?.after });
+  if (json) return printOutput({ ok: true, addr: a.label, model, route: edit.addSettings ? 'relay' : edit.removeSettings ? 'direct' : 'same', before: res.before, after: res.after, pid: res.pid }, true);
+  console.log(`${a.label}: back up on ${model}${edit.addSettings ? ' (relay route)' : edit.removeSettings ? ' (direct route)' : ''} — pid ${res.pid ?? '?'}`);
+  console.log(`  ${res.after.join(' ')}`);
 }
 
 // ───── agent restart ─────
