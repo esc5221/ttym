@@ -315,3 +315,20 @@ describe('agent state machine — named cases from the bug history', () => {
     expect(s.instance?.turn?.origin).toBe('agent');
   });
 });
+
+describe('agent state machine — level readings carry the conversation id', () => {
+  it('a restart learns the session id from the status record, without a SessionStart', () => {
+    let s = reduce(EMPTY, { type: 'proc', at: 1, found: { pid: 7, kind: 'claude' } });
+    s = reduce(s, { type: 'status', at: 2, pid: 7, status: 'idle', updatedAt: 2, sessionId: 'abc' });
+    expect(s.instance?.sessionId).toBe('abc');
+    expect(s.lastSessionId).toEqual({ kind: 'claude', id: 'abc' });
+  });
+  it('a busy record re-read after a newer Stop does not reopen the turn (same clock, newer wins)', () => {
+    let s = reduce(EMPTY, { type: 'proc', at: 1, found: { pid: 7, kind: 'claude' } });
+    s = reduce(s, { type: 'status', at: 2, pid: 7, status: 'busy', updatedAt: 100 });
+    s = reduce(s, { type: 'hook', at: 200, kind: 'claude', name: 'Stop', pid: 7, turnId: 'a' });
+    s = reduce(s, { type: 'status', at: 210, pid: 7, status: 'busy', updatedAt: 100 });   // the record has not caught up
+    expect(s.instance?.phase).toBe('idle');
+    expect(s.instance?.turn).toBeUndefined();
+  });
+});

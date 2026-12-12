@@ -40,9 +40,11 @@ done
 # attribute by session id instead.
 [ "$AGENT" = "codex" ] && AGENT_PID=0
 
-NOW_MS=$(($(date +%s) * 1000))
+# When the agent did it, to the millisecond, on the same clock Claude stamps its status record with: the server orders
+# hooks and records by these times (last one wins), not by when they happened to arrive.
+NOW_MS=$(perl -MTime::HiRes=time -e 'printf "%d", time*1000' 2>/dev/null || echo $(($(date +%s) * 1000)))
 BODY=$(printf '%s' "$PAYLOAD" | jq -c --arg agent "$AGENT" --argjson pid "$AGENT_PID" --argjson at "$NOW_MS" '{
-  agent: $agent, pid: $pid, at: $at,
+  agent: $agent, pid: $pid, at: $at, atMs: true,
   event: (.hook_event_name // null),
   sessionId: (.session_id // null),
   turnId: (.prompt_id // .turn_id // null),

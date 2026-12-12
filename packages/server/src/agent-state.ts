@@ -60,6 +60,7 @@ export interface Instance {
   inFlight?: InFlight;
   bgShell?: boolean;    // Claude status `shell`: resting, a background shell still runs
   statusAt?: number;    // statusUpdatedAt of the last status record applied
+  hookAt?: number;      // when the agent emitted the last hook applied (same clock as statusAt): newer of the two wins
   record?: 'busy' | 'idle' | 'waiting' | 'shell';  // what that record said
   idleSince?: number;   // status said idle/shell while a turn was open (a Stop should follow at once)
 }
@@ -103,7 +104,7 @@ export interface HookEv {
 
 export type Ev =
   | { type: 'proc'; at: number; found: { pid: number; kind: AgentKind } | null }
-  | { type: 'status'; at: number; pid: number; status: 'busy' | 'idle' | 'waiting' | 'shell' | null; waitingFor?: string | null; updatedAt?: number }
+  | { type: 'status'; at: number; pid: number; status: 'busy' | 'idle' | 'waiting' | 'shell' | null; waitingFor?: string | null; updatedAt?: number; sessionId?: string }
   | HookEv
   | { type: 'tick'; at: number; quietFor?: number };   // quietFor: ms since the pane last printed anything
 
@@ -144,10 +145,17 @@ export function reduce(s: PaneState, e: Ev): PaneState {
     }
 
     case 'status': {
-      const i = s.instance;
+      let i = s.instance;
       if (!i || i.pid !== e.pid || i.kind !== 'claude') return s;
-      // A record older than what we already know says nothing new (hooks arrive ~30 ms before the record).
+      // The record names the conversation too: after a restart the id is back without waiting for a SessionStart.
+      if (e.sessionId && i.sessionId !== e.sessionId) {
+        i = { ...i, sessionId: e.sessionId };
+        s = { ...s, instance: i, lastSessionId: { kind: 'claude', id: e.sessionId } };
+      }
+      // A record older than what we already know says nothing new: older than the last record, or than the last hook
+      // (a Stop lands ~30 ms before the record goes idle — re-reading the busy record then must not reopen the turn).
       if (e.updatedAt !== undefined && i.statusAt !== undefined && e.updatedAt < i.statusAt) return s;
+      if (e.updatedAt !== undefined && i.hookAt !== undefined && e.updatedAt < i.hookAt) return s;
       let n: Instance = { ...i, ...(e.updatedAt !== undefined ? { statusAt: e.updatedAt } : {}), ...(e.status ? { record: e.status } : {}) };
       const stale = e.updatedAt !== undefined && n.turn && e.updatedAt < n.turn.startedAt;
       switch (e.status) {
@@ -159,6 +167,9 @@ export function reduce(s: PaneState, e: Ev): PaneState {
           if (!n.turn) n.turn = { id: null, startedAt: e.updatedAt ?? e.at, origin: 'unknown' };
           return { ...s, instance: n };
         case 'waiting':
+          // A prompt is up inside a turn — open one if we never saw it start (a restart mid-prompt, a lost hook).
+          if (!n.turn) n = { ...n, turn: { id: null, startedAt: e.updatedAt ?? e.at, origin: 'unknown' } };
+          delete n.idleSince;
           return { ...s, instance: { ...phase(n, 'waiting', e.at, 'status'), waiting: n.waiting ?? { for: e.waitingFor || 'input' } } };
         case 'idle':
         case 'shell': {
@@ -226,13 +237,13 @@ function onHook(s: PaneState, e: HookEv): PaneState {
   // newer and wins the phase; a late hook may still name how the open turn ended, nothing else.
   if (i.statusAt !== undefined && e.at < i.statusAt) {
     const closes = (e.name === 'Stop' || e.name === 'StopFailure' || e.name === 'Interrupt') && !e.agentId && i.turn
-      && (i.turn.id === null || e.turnId === undefined || i.turn.id === e.turnId);
+      && (e.turnId !== undefined && i.turn.id !== null ? i.turn.id === e.turnId : i.turn.startedAt <= e.at);
     if (!closes) return s;
     const st = closeTurn(s, i, e.at, outcomeOf(e), reasonOf(e), e.turnId ?? i.turn!.id);
     return { ...st, instance: e.inFlight ? { ...st.instance!, inFlight: e.inFlight } : st.instance };
   }
   const main = !e.agentId;
-  let n: Instance = i;
+  let n: Instance = main ? { ...i, hookAt: Math.max(i.hookAt ?? 0, e.at) } : i;
   if (e.sessionId && (e.name === 'SessionStart' || !n.sessionId)) n = { ...n, sessionId: e.sessionId };
   const last = n.sessionId ? { kind: n.kind, id: n.sessionId } : s.lastSessionId;
   s = { ...s, lastSessionId: last };
@@ -302,6 +313,8 @@ function onHook(s: PaneState, e: HookEv): PaneState {
     case 'StopFailure':
     case 'Interrupt': {
       if (!main) return { ...s, instance: n };
+      // An earlier turn's end arriving late: the open turn began after it (TLC found this, docs/spec/AgentPane.tla).
+      if (n.turn && n.turn.startedAt > e.at && (e.turnId === undefined || n.turn.id !== e.turnId)) return { ...s, instance: n };
       const st = closeTurn({ ...s, instance: n }, n, e.at, outcomeOf(e), reasonOf(e), e.turnId ?? null);
       const after = st.instance!;
       const withFlight = e.inFlight ? { ...after, inFlight: e.inFlight } : after;

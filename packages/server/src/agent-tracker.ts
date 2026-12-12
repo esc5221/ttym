@@ -25,7 +25,7 @@ export interface TrackerDeps {
   log?(line: string): void;
 }
 
-export interface StatusRecord { status: 'busy' | 'idle' | 'waiting' | 'shell' | null; waitingFor: string | null; updatedAt?: number }
+export interface StatusRecord { status: 'busy' | 'idle' | 'waiting' | 'shell' | null; waitingFor: string | null; updatedAt?: number; sessionId?: string }
 
 export async function readStatusRecord(home: string, pid: number): Promise<StatusRecord | null> {
   try {
@@ -33,7 +33,8 @@ export async function readStatusRecord(home: string, pid: number): Promise<Statu
     const st = raw.status;
     const status = st === 'busy' || st === 'idle' || st === 'waiting' || st === 'shell' ? st : null;
     const at = typeof raw.statusUpdatedAt === 'number' ? raw.statusUpdatedAt : typeof raw.updatedAt === 'number' ? raw.updatedAt : undefined;
-    return { status, waitingFor: typeof raw.waitingFor === 'string' ? raw.waitingFor : null, ...(at !== undefined ? { updatedAt: at } : {}) };
+    return { status, waitingFor: typeof raw.waitingFor === 'string' ? raw.waitingFor : null, ...(at !== undefined ? { updatedAt: at } : {}),
+      ...(typeof raw.sessionId === 'string' && raw.sessionId ? { sessionId: raw.sessionId } : {}) };
   } catch { return null; }
 }
 
@@ -43,7 +44,6 @@ export class AgentTracker {
   private states = new Map<number, PaneState>();
   private views = new Map<number, AgentView>();
   private queues = new Map<number, Promise<void>>();
-  private lastStatus = new Map<number, string>();
   private prompts = new Map<number, Array<{ at: number; prompt: string }>>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private watcher: FSWatcher | null = null;
@@ -126,7 +126,7 @@ export class AgentTracker {
   busy(id: number): string | null { return busyReason(this.state(id)); }
   all(): AgentView[] { return this.deps.sessions().map((s) => this.view(s.id)); }
 
-  forget(id: number) { this.states.delete(id); this.views.delete(id); this.queues.delete(id); this.lastStatus.delete(id); this.prompts.delete(id); }
+  forget(id: number) { this.states.delete(id); this.views.delete(id); this.queues.delete(id); this.prompts.delete(id); }
 
   /** One pass of level readings for every pane. Never overlaps itself. */
   async reconcile(): Promise<void> {
@@ -143,10 +143,10 @@ export class AgentTracker {
         await this.ingest(s.id, { type: 'proc', at, found });
         if (found?.kind === 'claude') {
           const rec = await readStatusRecord(this.home, found.pid);
-          const key = rec ? `${found.pid}:${rec.status}:${rec.waitingFor}:${rec.updatedAt}` : `${found.pid}:none`;
-          if (rec && rec.status && this.lastStatus.get(s.id) !== key) {
-            this.lastStatus.set(s.id, key);
-            await this.ingest(s.id, { type: 'status', at, pid: found.pid, status: rec.status, waitingFor: rec.waitingFor, ...(rec.updatedAt !== undefined ? { updatedAt: rec.updatedAt } : {}) });
+          // Every pass, not only when the record changed: re-applying a level reading is what puts a wrong answer right
+          // (an earlier turn's late Stop, a hook that raced the record). The reducer ignores records older than it knows.
+          if (rec && rec.status) {
+            await this.ingest(s.id, { type: 'status', at, pid: found.pid, status: rec.status, waitingFor: rec.waitingFor, ...(rec.updatedAt !== undefined ? { updatedAt: rec.updatedAt } : {}), ...(rec.sessionId ? { sessionId: rec.sessionId } : {}) });
           }
         }
         // no output since this server started (lastOutputAt 0): quiet for at least that long
@@ -172,7 +172,10 @@ export function hookEventFrom(body: Record<string, unknown>, at: number, bodyTim
     'Notification', 'SubagentStop', 'Stop', 'StopFailure', 'Interrupt', 'PreCompact', 'PostCompact', 'SessionEnd']);
   if (!name || !valid.has(name)) return null;
   const pid = typeof body.pid === 'number' && body.pid > 1 ? body.pid : undefined;
-  const t = bodyTime && typeof body.at === 'number' && body.at > 0 ? body.at : at;
+  // The hook's own time when it is millisecond-precise (ttym-agent-hook.sh); old scripts and seconds-only times fall back
+  // to receipt (live) or their own coarse time (spool, bodyTime).
+  const own = typeof body.at === 'number' && body.at > 0 ? body.at : undefined;
+  const t = own !== undefined && (body.atMs === true || bodyTime) ? Math.min(own, at) : at;
   const inFlight = body.inFlight && typeof body.inFlight === 'object'
     ? { tasks: Number((body.inFlight as Record<string, unknown>).tasks) || 0, crons: Number((body.inFlight as Record<string, unknown>).crons) || 0 }
     : undefined;
