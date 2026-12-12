@@ -108,3 +108,24 @@ describe('knownClaudeModel — 모르는 이름은 내리기 전에 거절', () 
     for (const m of ['claude-nope-9', 'gpt-6.2-astra', 'sonet', '', 'claude-opus']) expect(knownClaudeModel(m)).toBe(false);
   });
 });
+
+describe('agent install: legacy inline hooks', () => {
+  it('replaces the old `ttym meta --codex-session` SessionStart command with the script', async () => {
+    const { mkdtempSync, writeFileSync, readFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { AGENTS, agentInstall, isLegacyHook } = await import('./agent.js');
+    const dir = mkdtempSync(join(tmpdir(), 'ttym-hooks-'));
+    const settingsPath = join(dir, 'hooks.json');
+    const legacy = '[ -z "$TTYM_SESSION_ID" ] && exit 0; jq -r .session_id | xargs -I{} ttym meta $TTYM_SESSION_ID --codex-session {}';
+    writeFileSync(settingsPath, JSON.stringify({ hooks: { SessionStart: [{ matcher: '', hooks: [{ type: 'command', command: legacy, timeout: 5 }] }] } }));
+    const cfg = { ...AGENTS.codex, settingsPath };
+    expect(isLegacyHook(legacy, cfg)).toBe(true);
+    const log = console.log; console.log = () => {};
+    try { agentInstall(cfg); } finally { console.log = log; }
+    const after = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    const cmds = after.hooks.SessionStart[0].hooks.map((h: { command: string }) => h.command);
+    expect(cmds).toEqual([AGENTS.codex.hooks[0]!.command]);
+    expect(after.hooks.Stop[0].hooks[0].command).toBe(AGENTS.codex.hooks[1]!.command);
+  });
+});

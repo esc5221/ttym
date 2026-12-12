@@ -148,14 +148,23 @@ function hookScriptOf(command: string): string {
   return (command.trim().split(/\s+/)[0] ?? '').split('/').pop() ?? '';
 }
 
-function isttymHook(command, cfg) {
-  return cfg.hooks.some((hook) => command === hook.command || (hookScriptOf(command).startsWith('ttym-') && hookScriptOf(command) === hookScriptOf(hook.command) && command.trim().split(/\s+/).slice(1).join(' ') === hook.command.trim().split(/\s+/).slice(1).join(' ')))
-    || (cfg.metaKey === 'claudeSessionId'
+/** The old inline `… | xargs ttym meta $TTYM_SESSION_ID --codex-session {}` hooks. Still ours (uninstall removes them),
+ *  but not current: they stamp *LastStartedAt, which made every pane that ever ran Codex read as Codex. Install replaces them. */
+export function isLegacyHook(command, cfg) {
+  return (cfg.metaKey === 'claudeSessionId'
       && command.includes('TTYM_SESSION_ID')
       && (command.includes('--claude-session') || command.includes('--clear-claude-session')))
     || (cfg.metaKey === 'codexSessionId'
       && command.includes('TTYM_SESSION_ID')
       && (command.includes('--codex-session') || command.includes('--clear-codex-session')));
+}
+
+function isCurrentHook(command, cfg) {
+  return cfg.hooks.some((hook) => command === hook.command || (hookScriptOf(command).startsWith('ttym-') && hookScriptOf(command) === hookScriptOf(hook.command) && command.trim().split(/\s+/).slice(1).join(' ') === hook.command.trim().split(/\s+/).slice(1).join(' ')));
+}
+
+function isttymHook(command, cfg) {
+  return isCurrentHook(command, cfg) || isLegacyHook(command, cfg);
 }
 
 function isHookInstalled(cfg) {
@@ -165,13 +174,13 @@ function isHookInstalled(cfg) {
       const entries = settings?.hooks?.[wanted.event] || [];
       return entries.some((entry) => {
         const sameMatcher = (entry.matcher ?? '') === (wanted.matcher ?? '');
-        return sameMatcher && entry.hooks?.some((hook) => isttymHook(hook.command || '', cfg));
+        return sameMatcher && entry.hooks?.some((hook) => isCurrentHook(hook.command || '', cfg));
       });
     });
   } catch { return false; }
 }
 
-function agentInstall(cfg) {
+export function agentInstall(cfg) {
   let settings: Record<string, any> = {};
   try { settings = JSON.parse(readFileSync(cfg.settingsPath, 'utf8')); } catch {}
 
@@ -188,7 +197,10 @@ function agentInstall(cfg) {
     }
     if (!Array.isArray(target.hooks)) target.hooks = [];
 
-    if (target.hooks.some((hook) => isttymHook(hook.command || '', cfg))) continue;
+    const before = target.hooks.length;
+    target.hooks = target.hooks.filter((hook) => !isLegacyHook(hook.command || '', cfg));
+    if (target.hooks.length < before) changed = true;
+    if (target.hooks.some((hook) => isCurrentHook(hook.command || '', cfg))) continue;
     target.hooks.push({ type: 'command', command: wanted.command, timeout: 5 });
     changed = true;
   }

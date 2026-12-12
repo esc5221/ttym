@@ -309,12 +309,13 @@ export { utf8Pieces } from './submit.js';
  * in its meta yet — exactly the pane that most needs watching — so the process tree answers then.
  */
 async function submitAgentOf(session: Session, meta: Record<string, unknown>): Promise<'claude' | 'codex' | null> {
-  const kind = agentKindOf(meta);
-  if (kind) return kind === 'claude-code' ? 'claude' : 'codex';
-  if (!session.childPid) return null;
+  // What runs now, not what meta remembers: a pane that once ran Codex keeps codex* keys (and an old Codex hook stamps
+  // codexLastStartedAt), so meta called a Claude pane "codex" and submit waited 15 s for a › that never came.
   // Fresh: a list from before the pane started does not have its agent.
-  const procs = await psProcessesCached(500).catch(() => null);
-  return procs ? findAgentProcess(procs, session.childPid)?.kind ?? null : null;
+  const procs = session.childPid ? await psProcessesCached(500).catch(() => null) : null;
+  if (procs) return findAgentProcess(procs, session.childPid!)?.kind ?? null;
+  const kind = agentKindOf(meta);
+  return kind ? (kind === 'claude-code' ? 'claude' : 'codex') : null;
 }
 
 /** Claude panes on a permission prompt or dialog → what for. Filled by the waiting sweep. */
@@ -1119,7 +1120,9 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
     listProcesses().then((procs) => Promise.all(sessions.map(async (info) => {
       const meta = await manager.getMeta(info.id);
       const shell = manager.get(info.id)?.childPid;
-      const kind = shell && findAgyIn(procs, shell) ? 'agy' as const : shell && findCodexIn(procs, shell) ? 'codex' as const : agentKindOf(meta);
+      const running = shell ? findAgentProcess(procs, shell)?.kind : undefined;
+      const kind = shell && findAgyIn(procs, shell) ? 'agy' as const : shell && findCodexIn(procs, shell) ? 'codex' as const
+        : running === 'claude' ? 'claude-code' as const : running === 'codex' ? 'codex' as const : agentKindOf(meta);
       return [info.id, { kind, active: kind === 'agy' ? false : agentIsActive(meta), sleep: sleeper?.stateOf(info.id) ?? null, waiting: waitingOf(info.id, meta), interrupted: interruptedOf(meta) }] as const;
     }))).then((entries) => {
       json(200, Object.fromEntries(entries));
