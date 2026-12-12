@@ -113,7 +113,7 @@ export function PaneHeader({ sid, name, cwd, isFocused, dead, zoomed, fit, U, dr
           <span
             className={agent?.active ? 'agent-dot-run' : undefined}
             style={{ width: 5, height: 5, borderRadius: '50%', background: agentColor, opacity: agent?.active ? 1 : 0.4, flexShrink: 0 }}
-            title={agent?.active ? `${agent.kind} · running` : `${agent?.kind} · idle`}
+            title={`${agent?.kind} · ${agent?.agent?.phase ?? (agent?.active ? 'running' : 'idle')}${agent?.agent?.turn?.origin === 'agent' ? ' (its own task)' : ''}`}
           />
         ) : null}
 

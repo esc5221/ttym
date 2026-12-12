@@ -27,10 +27,13 @@ export function useReader(
   // A screen that plainly shows no turn running also overrides it (Esc before the first token leaves the flag on).
   // Claude Code reports it through its hooks. Codex's reach a pane only when it runs its own server (they come from a shared one
   // otherwise), and Antigravity has none, so for those the screen is also evidence: "esc to interrupt" is on it while a turn runs.
+  // With the server's state machine (agent.agent present) Claude's phase comes from its own status record and hooks:
+  // no flag left on to second-guess, so no screen override. Codex and Antigravity keep the screen as evidence.
   const busy = dock?.busy;
-  const flagged = !!agent?.active && busy !== false;
+  const machine = agent?.agent !== undefined;
+  const flagged = !!agent?.active && (machine || busy !== false);
   const running = agent?.kind === 'claude-code' ? flagged : agent?.kind === 'codex' ? flagged || busy === true : busy === true;
-  const working = running && !interrupted(transcript.state);
+  const working = running && (machine && agent?.kind === 'claude-code' ? true : !interrupted(transcript.state));
 
   // Claude Code's record has a message only when it is complete; its terminal draws it from the first words, and the page
   // sits on that terminal. While a tool runs there are no words to show, and the record says so before the screen does.

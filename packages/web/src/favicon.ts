@@ -174,8 +174,10 @@ export function summarizeAgents(states: Record<number, AgentActivity>, scope?: R
   let running = false;
   for (const [id, a] of Object.entries(states)) {
     if (!a?.kind || (scope && !scope.has(Number(id)))) continue;
-    if (a.waiting) waiting++;
-    else if (a.active && !a.sleep) running = true;
+    // the same reading as the badges (app-shared agentStatus): a sleeping pane neither waits nor runs
+    const asleep = a.sleep?.state === 'sleeping' || a.sleep?.state === 'waking';
+    if (a.waiting && !asleep) waiting++;
+    else if (a.active && !asleep) running = true;
   }
   return { waiting, running };
 }

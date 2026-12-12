@@ -54,9 +54,26 @@ export interface AgentSleepState {
   queued?: number;
 }
 
+/** The server's state machine (server agent-state.ts AgentView.agent): what runs in the pane and its phase. */
+export interface AgentInfo {
+  kind: 'claude' | 'codex' | 'agy';
+  pid: number;
+  sessionId: string | null;
+  phase: 'booting' | 'idle' | 'running' | 'waiting' | 'compacting' | 'unknown';
+  since: number;
+  source: string;
+  waiting?: { for: string; tool?: string; agentId?: string };
+  turn?: { id: string | null; startedAt: number; origin: 'prompt' | 'agent' | 'unknown' };
+  inFlight?: { tasks: number; crons: number };
+  bgShell?: boolean;
+}
+
 export interface AgentStateEvent {
   sessionId: number;
-  kind: 'claude-code' | 'codex' | null;
+  kind: 'claude-code' | 'codex' | 'agy' | null;
+  /** v2: null = no agent process in the pane. Absent from servers before the state machine. */
+  agent?: AgentInfo | null;
+  lastTurn?: { id: string | null; outcome: 'done' | 'interrupted' | 'error' | 'ended' | 'lost'; at: number; reason?: string } | null;
   active: boolean;
   /** Present once the server knows about sleep; null = awake. */
   sleep?: AgentSleepState | null;

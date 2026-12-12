@@ -4,7 +4,7 @@ import * as api from '@ttym/api';
 import type { ScreenRun, ScreenTail } from '@ttym/api';
 import { setSessionLinkHandler } from '@ttym/ui';
 import { xterm256Color } from '@ttym/vt';
-import { API_BASE, sessionWorkspaceMembership, type AgentState, type Workspace } from './app-shared.js';
+import { API_BASE, agentStatus, sessionWorkspaceMembership, type AgentState, type Workspace } from './app-shared.js';
 import { routeToHash } from './route.js';
 
 /**
@@ -104,10 +104,8 @@ export function SessionPeek({ workspaces, agentStates }: { workspaces: Workspace
 
   const where = sessionWorkspaceMembership(workspaces).get(anchor.sid);
   const state = agentStates[anchor.sid];
-  const status = tail?.sleep || state?.sleep ? 'asleep'
-    : state?.waiting ? `waiting: ${state.waiting}`
-    : state?.active ? 'working'
-    : state?.kind ? 'idle' : null;
+  const st = tail?.sleep ? 'asleep' : agentStatus(state);
+  const status = st === 'asleep' ? 'asleep' : st === 'needs' ? `waiting: ${state?.waiting}` : st === 'none' ? null : st;
 
   // 서버 폭(cols)이 한 줄에 들어가게 글자를 줄인다. 고정폭 글자 하나 ≈ 0.6em.
   const cols = tail?.cols ?? 120;

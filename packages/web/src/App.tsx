@@ -5,7 +5,7 @@ import { TerminalMux, Terminal, refreshTerminalThemes, ensureFontsRegistered, re
 import type { LocalEchoSetting, SessionInfo } from '@ttym/ui';
 import '@xterm/xterm/css/xterm.css';
 import { layoutToSessionIds, nextWorkspaceName } from '@ttym/shared';
-import { apiAddStream, apiDeleteWorkspace, apiRemoveStream, apiRenameStream, apiReorderStreams, fetchStreams, groupByStream, isNameConflict, streamOf, tabStyle, UNSORTED_STREAM, AGENT_COLORS, API_BASE, useSurface, useViewportHeight, IS_NATIVE, TTYM_HOST, UI_STYLES, UI_STYLE_STORAGE_KEY, apiCreateWorkspace, apiReorderWorkspaces, apiUpdateWorkspace, copySessionUrl, fetchWorkspaces, getSessionUrl, isSecure, memberLabel, reloadIfStaleBundle, miniLinkBtnStyle, navigate, parseHash, readLocalEchoEnabled, parseLocalEchoConfig, readUiStyle, sessionWorkspaceMembership, workspaceDisplayLabel, writeLocalEchoEnabled, type AgentState, type Route, type UiStyle, type Workspace } from './app-shared.js';
+import { apiAddStream, apiDeleteWorkspace, apiRemoveStream, apiRenameStream, apiReorderStreams, fetchStreams, groupByStream, isNameConflict, streamOf, tabStyle, UNSORTED_STREAM, AGENT_COLORS, API_BASE, useSurface, useViewportHeight, IS_NATIVE, TTYM_HOST, UI_STYLES, UI_STYLE_STORAGE_KEY, apiCreateWorkspace, apiReorderWorkspaces, apiUpdateWorkspace, copySessionUrl, fetchWorkspaces, getSessionUrl, isSecure, memberLabel, reloadIfStaleBundle, miniLinkBtnStyle, navigate, parseHash, readLocalEchoEnabled, parseLocalEchoConfig, readUiStyle, sessionWorkspaceMembership, workspaceDisplayLabel, writeLocalEchoEnabled, agentStateFrom, type AgentState, type Route, type UiStyle, type Workspace } from './app-shared.js';
 import { StripMenu, attachDropdownStyle, attachDropdownTitleStyle, attachDropdownItemStyle } from './StripMenu.js';
 import { DashboardPage } from './DashboardPage.js';
 import { MapPage } from './MapPage.js';
@@ -1089,7 +1089,7 @@ function App() {
         if (cancelled) return;
         const entries = memberIds.map((id) => {
           const state = all[id];
-          return [id, state ? { kind: state.kind as AgentState['kind'], active: state.active, sleep: state.sleep ?? null, waiting: state.waiting ?? null } : { kind: null, active: false }] as const;
+          return [id, state ? agentStateFrom(state as Partial<AgentState>) : { kind: null, active: false }] as const;
         });
         setAgentStates(Object.fromEntries(entries));
       } catch {}
@@ -1098,7 +1098,7 @@ function App() {
     const fallback = window.setInterval(() => { void sweep(); }, 60_000);
     const mux = muxRef.current;
     const unsubscribe = mux ? mux.onAgent((event) => {
-      setAgentStates((prev) => ({ ...prev, [event.sessionId]: { kind: event.kind, active: event.active, sleep: event.sleep ?? null, waiting: event.waiting ?? null } }));
+      setAgentStates((prev) => ({ ...prev, [event.sessionId]: agentStateFrom(event as Partial<AgentState>) }));
     }) : undefined;
     return () => { cancelled = true; window.clearInterval(fallback); unsubscribe?.(); };
   }, [connected, workspaces.map((w) => w.id + ':' + layoutToSessionIds(w.layout).join('.')).join('|')]);

@@ -144,7 +144,24 @@ export interface AgentSleep {
   queued?: number;
   dropped?: number;
 }
-export interface AgentState { kind: 'claude-code' | 'codex' | 'agy' | null; active: boolean; sleep?: AgentSleep | null; waiting?: string | null }
+export interface AgentState {
+  kind: 'claude-code' | 'codex' | 'agy' | null;
+  active: boolean;
+  sleep?: AgentSleep | null;
+  waiting?: string | null;
+  interrupted?: { at: number; reason: string; message?: string } | null;
+  /** The server's state machine (v2); absent from older servers. */
+  agent?: import('@ttym/vt').AgentInfo | null;
+  lastTurn?: import('@ttym/vt').AgentStateEvent['lastTurn'];
+}
+
+export { agentStatus, type AgentStatus } from './agent-status.js';
+
+/** An agent state from a push or the agent-states batch: every field the server sent, nothing invented. */
+export function agentStateFrom(e: Partial<AgentState> & { kind?: AgentState['kind'] | null }): AgentState {
+  return { kind: (e.kind ?? null) as AgentState['kind'], active: !!e.active, sleep: e.sleep ?? null, waiting: e.waiting ?? null,
+    interrupted: e.interrupted ?? null, ...(e.agent !== undefined ? { agent: e.agent } : {}), ...(e.lastTurn !== undefined ? { lastTurn: e.lastTurn } : {}) };
+}
 
 /** '0' 꺼짐 · '1' classic(처음부터 있던 방식) · '2' tolerant. 예전에 저장된 '1'은 그대로 classic이다. */
 export function readLocalEchoEnabled(): LocalEchoSetting {

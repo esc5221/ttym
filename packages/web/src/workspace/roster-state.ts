@@ -1,4 +1,5 @@
 import type { AgentState } from '../app-shared.js';
+import { agentStatus } from '../agent-status.js';
 
 /** 목록 카드가 보여주는 멤버 상태. 순서가 곧 정렬 순위다. */
 export type RosterState = 'needs' | 'working' | 'idle' | 'asleep' | 'ended';
@@ -11,12 +12,8 @@ export const ROSTER_LABEL: Record<RosterState, string> = {
 
 /** PaneHeader와 같은 판정이다: 자는 중이면 waiting 표시는 숨긴다(깨우기 전엔 답할 수 없다). */
 export function rosterState(agent: AgentState | undefined, dead: boolean): RosterState {
-  if (dead) return 'ended';
-  const sleep = agent?.sleep?.state;
-  if (sleep === 'sleeping' || sleep === 'waking') return 'asleep';
-  if (agent?.waiting) return 'needs';
-  if (agent?.active) return 'working';
-  return 'idle';
+  const st = agentStatus(agent, dead);
+  return st === 'booting' || st === 'none' ? 'idle' : st;
 }
 
 /** 상태 순위로 정렬하되 같은 상태끼리는 원래(레이아웃) 순서를 지킨다 — 카드가 제자리에서 흔들리지 않게. */
