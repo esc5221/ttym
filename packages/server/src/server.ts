@@ -287,9 +287,13 @@ export { utf8Pieces } from './submit.js';
  * The agent whose composer submit.ts watches; null = a shell. A pane just started has no SessionStart
  * in its meta yet — exactly the pane that most needs watching — so the process tree answers then.
  */
-async function submitAgentOf(session: Session, meta: Record<string, unknown>, tracker?: AgentTracker): Promise<'claude' | 'codex' | null> {
+async function submitAgentOf(session: Session, meta: Record<string, unknown>, tracker?: AgentTracker, asleep?: SleepState | null): Promise<'claude' | 'codex' | null> {
   const tracked = tracker?.view(session.id)?.agent;
   if (tracked) return tracked.kind === 'agy' ? null : tracked.kind;
+  // Asleep or waking: no process yet, but the text is for the agent the wake brings back. Without this a sleeping
+  // Claude pane got LF (shell), and the text sat unsent in its composer after the wake (2026-12-12, %310 %308 %254).
+  // A failed wake left a plain shell: that one is a shell.
+  if (asleep && asleep.state !== 'failed') return asleep.agent;
   // What runs now, not what meta remembers: a pane that once ran Codex keeps codex* keys (and an old Codex hook stamps
   // codexLastStartedAt), so meta called a Claude pane "codex" and submit waited 15 s for a › that never came.
   // Fresh: a list from before the pane started does not have its agent.
@@ -585,7 +589,7 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
       // How the text goes in and the Enter after it: submit.ts.
       const meta = await manager.getMeta(id).catch(() => ({}));
       // Only an Enter that is a CR has a composer to watch; a shell's LF needs no lookup.
-      const agent = submit === 'cr' ? await submitAgentOf(session, meta as Record<string, unknown>, tracker) : null;
+      const agent = submit === 'cr' ? await submitAgentOf(session, meta as Record<string, unknown>, tracker, sleeper?.stateOf(id)) : null;
       const typed = await typeAndSubmit(session, prompt, {
         submit: submit === 'lf' ? 'lf' : submit === 'cr' ? 'cr' : 'none',
         agent: agent,
@@ -858,7 +862,7 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
       // none: type the text in pieces, no Enter — the web composer handing its draft to the agent's own input.
       if (submit !== 'auto' && submit !== 'cr' && submit !== 'lf' && submit !== 'none') { json(400, { error: 'submit must be auto, cr, lf or none' }); return; }
       void manager.getMeta(id).catch(() => ({})).then(async (meta) => {
-        const agent = await submitAgentOf(session, meta as Record<string, unknown>, tracker);
+        const agent = await submitAgentOf(session, meta as Record<string, unknown>, tracker, sleeper?.stateOf(id));
         const how = submit === 'auto' ? (agent ? 'cr' : 'lf') : submit as 'cr' | 'lf' | 'none';
         const sleeping = Boolean(sleeper?.stateOf(id));
         const refused = how === 'cr' ? refusedFor(tracker, id, sleeping) : null;
