@@ -20,7 +20,7 @@ import { ConfigStore } from './config-file.js';
 import { agentKindOf } from './agent-providers.js';
 import { AgentTracker, hookEventFrom } from './agent-tracker.js';
 import type { AgentView, HookEv } from './agent-state.js';
-import { hookPatch, hookWaitingIsStale, hookWaitingOf, interruptedOf, parseHookEvent, screenShowsPrompt, staleTurnOutcome, STOP_HOOK_GRACE_MS, stopPatch, type HookEvent, type Interrupted } from './agent-hooks.js';
+import { parseHookEvent, type HookEvent, type Interrupted } from './agent-hooks.js';
 import { getHomeDir, drainSyncStats, type Session } from './session.js';
 import { readMapPrompt, writeMapPrompt } from './map-prompt.js';
 import { ViewerStore } from './viewer/store.js';
@@ -106,29 +106,6 @@ const MIME_TYPES: Record<string, string> = {
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
 };
-
-/**
- * An agent-active flag with no expiry is a defect: it is set and cleared by
- * single hook curls, and one lost Stop (server restart window, crash) left a
- * tab dot pulsing for five days. The activity hook re-stamps agentActiveAt on
- * every write, so a genuinely running turn stays fresh; a flag whose stamp
- * has aged out — or that has no stamp at all (fossils from before this
- * existed) — reads as idle.
- */
-export const AGENT_ACTIVE_TTL_MS = 15 * 60_000;
-/**
- * Claude is active while a prompt's turn is open (UserPromptSubmit … Stop). claudeActive alone
- * is also set by SessionStart — at launch, after /compact or /clear — and no Stop follows those,
- * so a pane that had only booted or compacted read as working for fifteen minutes. The activity
- * hook re-stamps agentActiveAt on every tool call, so a long turn does not age out either.
- * Codex has no prompt hook: its flag is all there is.
- */
-export function agentIsActive(meta: Record<string, unknown>, now = Date.now()): boolean {
-  const claude = meta.claudeActive === true && meta.claudeTurnOpen === true;
-  if (!claude && meta.codexActive !== true) return false;
-  const stamp = meta.agentActiveAt;
-  return typeof stamp === 'number' && now - stamp < AGENT_ACTIVE_TTL_MS;
-}
 
 function safeSend(ws: WebSocket, data: Uint8Array): boolean {
   if (ws.readyState !== WebSocket.OPEN) return false;
@@ -355,14 +332,7 @@ function agentPushOf(v: AgentView, sleep: SleepState | null) {
   return { sessionId: v.pane, kind: v.kind, active: v.active, sleep, waiting: v.waiting, interrupted: v.interrupted, agent: v.agent, lastTurn: v.lastTurn };
 }
 
-const agentWaiting = new Map<number, string>();
-
-/** What a pane waits for: Claude's status file (the sweep) first, else a prompt its hooks saw open. */
-function waitingOf(sessionId: number, meta: Record<string, unknown>): string | null {
-  return agentWaiting.get(sessionId) ?? hookWaitingOf(meta)?.for ?? null;
-}
-
-function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, interactions: InteractionStore, config: ConfigStore, req: IncomingMessage, res: ServerResponse, onAgentMeta?: (sessionId: number, meta: Record<string, unknown>) => void, onConfigChange?: (values: Record<string, string>) => void, viewer?: { store: ViewerStore; service: ViewerService }, sleeper?: AgentSleeper, search?: SearchService, tracker?: AgentTracker, settleTurn?: SettleTurn): boolean {
+function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, interactions: InteractionStore, config: ConfigStore, req: IncomingMessage, res: ServerResponse, onAgentMeta: ((sessionId: number, meta: Record<string, unknown>) => void) | undefined, onConfigChange: ((values: Record<string, string>) => void) | undefined, viewer: { store: ViewerStore; service: ViewerService } | undefined, sleeper: AgentSleeper | undefined, search: SearchService | undefined, tracker: AgentTracker, settleTurn: SettleTurn): boolean {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const path = url.pathname;
 
@@ -681,7 +651,7 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
   // POST /api/internal/sessions/:id/event — every agent hook (scripts/ttym-agent-hook.sh): one event into the state
   // machine (agent-tracker.ts). Session ids and Claude's in-flight list go to meta as facts for resume and sleep.
   const eventMatch = path.match(/^\/api\/internal\/sessions\/(\d+)\/event$/);
-  if (eventMatch && req.method === 'POST' && tracker) {
+  if (eventMatch && req.method === 'POST') {
     const id = parseInt(eventMatch[1], 10);
     readBody().then(async (raw) => {
       let body: Record<string, unknown> = {};
@@ -715,7 +685,7 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
   }
 
   // GET /api/agents — the state machine's answer for every pane (AgentView, agent-state.ts).
-  if (path === '/api/agents' && req.method === 'GET' && tracker) {
+  if (path === '/api/agents' && req.method === 'GET') {
     json(200, { agents: tracker.all() });
     return true;
   }
@@ -742,7 +712,7 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
           if (patch.claudeActive === true && patch.claudeSource === undefined) { patch.claudeTurnOpen = true; patch.claudeTurnAt = patch.agentActiveAt; }
         }
         if (patch.claudeActive === false) patch.claudeTurnOpen = false;
-        if (tracker) {
+        {
           // Old hook scripts: what they say goes to the state machine; meta keeps only the conversation ids.
           const at = Date.now();
           if (typeof patch.claudeSessionId === 'string' && patch.claudeSource !== undefined) void tracker.ingest(id, { type: 'hook', at, kind: 'claude', name: 'SessionStart', sessionId: patch.claudeSessionId, source: String(patch.claudeSource) });
@@ -773,23 +743,9 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
       try { event = parseHookEvent(JSON.parse(body)); } catch { /* answered below */ }
       if (!event) { json(400, { error: 'body must be { event, … }' }); return; }
       if (!manager.get(id)) { json(404, { error: 'not found' }); return; }
-      if (tracker) {
-        const ev = hookEventFrom({ event: event.event, agentId: event.agentId, tool: event.tool, notificationType: event.notificationType }, Date.now());
-        if (ev) void tracker.ingest(id, ev);
-        json(200, { ok: true, changed: true });
-        return;
-      }
-      try {
-        const meta = await manager.getMeta(id);
-        const patch = hookPatch(event, meta, Date.now());
-        if (!patch) { json(200, { ok: true, changed: false }); return; }
-        const merged = await manager.setMeta(id, patch) as Record<string, unknown>;
-        if (event.event !== 'PostToolUse' && event.event !== 'PreToolUse') log(`AGENT HOOK session=${id} event=${event.event}${event.agentId ? ` agent=${event.agentId}` : ''} keys=${Object.keys(patch).join(',')}`);
-        onAgentMeta?.(id, merged);
-        json(200, { ok: true, changed: true });
-      } catch {
-        json(500, { error: 'meta write failed' });
-      }
+      const ev = hookEventFrom({ event: event.event, agentId: event.agentId, tool: event.tool, notificationType: event.notificationType }, Date.now());
+      if (ev) void tracker.ingest(id, ev);
+      json(200, { ok: true, changed: true });
     });
     return true;
   }
@@ -817,29 +773,12 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
         if (typeof parsed.transcriptPath === 'string') report.transcriptPath = parsed.transcriptPath;
         if (typeof parsed.turnId === 'string') report.turnId = parsed.turnId;
       } catch { /* an empty or malformed body is treated as a plain Stop */ }
-      if (tracker && settleTurn) {
-        const kind = tracker.view(id).agent?.kind === 'codex' || report.turnId ? 'codex' as const : 'claude' as const;
-        const name = event === 'StopFailure' || event === 'SessionEnd' ? event : 'Stop';
-        pendingReports.set(id, report);
-        void tracker.ingest(id, { type: 'hook', at: Date.now(), kind, name, ...(report.turnId ? { turnId: report.turnId } : {}) })
-          .finally(() => pendingReports.delete(id));
-        json(200, { ok: true });
-        return;
-      }
-      void manager.getMeta(id).catch(() => ({})).then(async (meta) => {
-        // How the turn ended, for agent-states: an API error is an interruption, not a rest.
-        if (agentKindOf(meta as Record<string, unknown>) === 'claude-code') {
-          const patch = stopPatch(event, report.reply, meta as Record<string, unknown>, Date.now());
-          if (Object.keys(patch).length) {
-            meta = await manager.setMeta(id, patch).catch(() => meta);
-            onAgentMeta?.(id, meta as Record<string, unknown>);
-          }
-        }
-        const interrupted = event === 'StopFailure' ? interruptedOf(meta as Record<string, unknown>) : null;
-        const settled = await interactions.finish(session, outcome, meta as Record<string, unknown>, report, interrupted ?? undefined);
-        log(`HTTP STOP session=${id} outcome=${outcome} interaction=${settled?.id ?? 'none'} source=${settled?.transcriptSource ?? '-'}`);
-        json(200, { ok: true, interaction: settled });
-      });
+      const kind = tracker.view(id).agent?.kind === 'codex' || report.turnId ? 'codex' as const : 'claude' as const;
+      const name = event === 'StopFailure' || event === 'SessionEnd' ? event : 'Stop';
+      pendingReports.set(id, report);
+      void tracker.ingest(id, { type: 'hook', at: Date.now(), kind, name, ...(report.turnId ? { turnId: report.turnId } : {}) })
+        .finally(() => pendingReports.delete(id));
+      json(200, { ok: true });
     });
     return true;
   }
@@ -1085,8 +1024,7 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
     const session = manager.get(id);
     if (!session) { json(404, { error: 'not found' }); return true; }
     manager.getMeta(id).then((meta) => {
-      const tv = tracker?.view(id);
-      const agentKind = tv ? tv.kind : agentKindOf(meta);
+      const tv = tracker.view(id);
       json(200, {
         terminal: {
           cols: session.cols,
@@ -1103,10 +1041,11 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
           exitCode: session.exitCode,
         },
         agent: {
-          kind: agentKind,
-          externalSessionId: tv ? (tv.agent?.sessionId ?? null) : (meta.claudeSessionId ?? meta.codexSessionId ?? null),
-          active: tv ? tv.active : agentIsActive(meta),
-          ...(tv ? { phase: tv.agent?.phase ?? null, waiting: tv.waiting } : {}),
+          kind: tv.kind,
+          externalSessionId: tv.agent?.sessionId ?? null,
+          active: tv.active,
+          phase: tv.agent?.phase ?? null,
+          waiting: tv.waiting,
           activeInteractionId: interactions.pending(id)?.id ?? null,
         },
       });
@@ -1225,27 +1164,10 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
   // 실측에서 창 10개 × 27세션의 60초 안전망 스윕이 분당 270커넥션을 만들었다
   // (server는 단명 CLI 소켓 누수 때문에 Connection: close가 계약이다 — 8c3cb6c).
   // 요청 수를 줄이는 게 옳은 방향이지, keep-alive를 되살리는 게 아니다.
-  if (path === '/api/agent-states' && req.method === 'GET' && tracker) {
+  if (path === '/api/agent-states' && req.method === 'GET') {
     json(200, Object.fromEntries(manager.list().map((info) => [info.id, agentPushOf(tracker.view(info.id), sleeper?.stateOf(info.id) ?? null)])));
     return true;
   }
-  if (path === '/api/agent-states' && req.method === 'GET') {
-    const sessions = manager.list();
-    // Antigravity leaves nothing in meta, and Codex's hooks may name another pane (see reader/codex.ts), so a pane running either is
-    // found as a process (what runs now outranks what meta remembers).
-    listProcesses().then((procs) => Promise.all(sessions.map(async (info) => {
-      const meta = await manager.getMeta(info.id);
-      const shell = manager.get(info.id)?.childPid;
-      const running = shell ? findAgentProcess(procs, shell)?.kind : undefined;
-      const kind = shell && findAgyIn(procs, shell) ? 'agy' as const : shell && findCodexIn(procs, shell) ? 'codex' as const
-        : running === 'claude' ? 'claude-code' as const : running === 'codex' ? 'codex' as const : agentKindOf(meta);
-      return [info.id, { kind, active: kind === 'agy' ? false : agentIsActive(meta), sleep: sleeper?.stateOf(info.id) ?? null, waiting: waitingOf(info.id, meta), interrupted: interruptedOf(meta) }] as const;
-    }))).then((entries) => {
-      json(200, Object.fromEntries(entries));
-    }).catch(() => json(500, { error: 'assembly failed' }));
-    return true;
-  }
-
   // GET /api/map — 작업 지도 한 판을 서버가 조립해서 준다: 살아있는 세션마다
   // AI 요약(meta.mapSummary, user-owned 절반)과 신선도, workspace마다 배치(map).
   // 신선도는 seq에 정직하다: atSeq 이후 링이 전진했으면 stale — 낡음을 숨기지 않는다.
@@ -1261,9 +1183,9 @@ function handleHttpApi(manager: SessionManager, workspaceStore: WorkspaceStore, 
         cmd: info.cmd,
         createdAt: info.createdAt,
         lastSeq: info.lastSeq,
-        agentKind: agentKindOf(meta),
-        agentActive: agentIsActive(meta),
-        agentActiveAt: typeof meta.agentActiveAt === 'number' ? meta.agentActiveAt : null,
+        agentKind: tracker.view(info.id).kind,
+        agentActive: tracker.view(info.id).active,
+        agentActiveAt: tracker.view(info.id).agent?.since ?? null,
         summary,
         stale: atSeq === null || info.lastSeq > atSeq,
       };

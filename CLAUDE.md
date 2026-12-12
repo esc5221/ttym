@@ -64,8 +64,8 @@ ttym send :runner --submit -- 'echo hello'      # 셸이면 LF. --submit=cr|lf �
 ttym send :claude-sub -- $'\r'
 ```
 
-`--submit`과 await는 같은 길(server/src/submit.ts)로 넣는다: 에이전트 칸이면 입력칸이 보일 때까지(15초) 기다림 →
-512바이트 조각 → 글이 입력칸에 보이면 CR → 입력칸이 안 비면 붙여넣기 끝 `\e[201~` + CR 한 번 더.
+`--submit`과 await는 같은 길(server/src/submit.ts)로 넣는다: 에이전트가 booting이면 기다림(상태 기계), waiting이면 거절 →
+512바이트 조각 → CR → 그 글을 담은 UserPromptSubmit이 오면 확인, 1.5초 안에 안 오고 입력칸에 글이 남아 있으면 붙여넣기 끝 `\e[201~` + CR 한 번 더.
 그래도 남으면 send는 종료 1(`submitted: false`), await는 바로 `failed` + `interrupted.reason: 'stuck'`.
 `send -- $'글\r'`은 긴 글이면 붙여넣기로 읽혀 CR이 줄바꿈이 된다(`[Pasted text #1 +31 lines]`로 남음).
 
@@ -233,7 +233,7 @@ ttym agent relaunch <addr> --model <m> [--route relay|direct]   # 같은 대화�
 - 자동: **기본 켜짐, 1시간**. 설정(agents 탭)에서 on/off와 10m·30m·1h·2h. config 키 `agent-sleep-after` —
   키가 없으면 기본값(1h), `off`/`never`/`0`이면 끔. 입력·출력이 그 시간 동안 없고 아래 "바쁨" 신호가 없을 때만.
   한 번에 3개, 3초 간격. pin 같은 수동 예외는 없다 — 에이전트가 스스로 말하는 것으로 판단한다.
-- "바쁨" 판정(권위 순, server/src/agent-sleep.ts `whyBusy`):
+- "바쁨" 판정: 상태 기계의 `busyReason`(idle이 아님·턴 열림·백그라운드 셸·in-flight 작업/예약)이 먼저다. 아래는 상태 기계 없이 돌 때의 옛 판정(권위 순, `whyBusy`):
   1. `~/.claude/sessions/<pid>.json`의 status — `waiting`(permission·대화상자, `waitingFor`에 이름)·`busy`
   2. `claudeTurnOpen` — 프롬프트로 열린 턴이 Stop 전
   3. `claudeInFlight` — Stop 훅 페이로드(2.1.269+)의 `background_tasks`·`session_crons`를 stop-hook이 그대로 전달.
@@ -242,7 +242,7 @@ ttym agent relaunch <addr> --model <m> [--route relay|direct]   # 같은 대화�
   durable cron(`.claude/scheduled_tasks.json`)은 resume 후 다시 로드되므로 막지 않는다.
 - 자는 동안 뷰어는 마지막 화면에 **frozen** — ATTACH/SNAPSHOT/`ttym screen`이 그 화면을 준다. 셸 프롬프트는 안 보인다.
   화면은 `run/sleep-<id>.ansi`에 저장돼 서버 재시작 후에도 그대로.
-- 깨우기: 입력은 큐(64KB·20초)에 담고 `ttym agent resume claude <원래 플래그>`를 셸에 친다. 준비 = SessionStart 훅 +
+- 깨우기: 준비 = 상태 기계가 새 pid의 idle을 볼 때(옛 판정은 아래 화면 확인). 입력은 큐(64KB)에 담고 `ttym agent resume claude <원래 플래그>`를 셸에 친다. 준비 = SessionStart 훅 +
   Claude는 화면 아래 입력칸(가로줄 사이 ❯) + 0.3s 정지(`claudePromptUp`), 그 밖은 출력 500ms 정지. 8초 넘게 안 되면
   화면 아래 줄을 로그에 남기고 넘긴다. 그때 스냅샷 한 장으로 갱신하고 큐를 순서대로 쓴다. `ttym await`는 그대로 동작.
   재우는 중(옛 프로세스 종료 전)에 온 키는 옛 프로세스가 끝난 뒤에 resume한다(바로 SIGTERM).
@@ -291,34 +291,31 @@ ttym search ... --json                       # { query, hits: [{id, workspace, m
   키가 없으면 글자 일치(`lex`)만 돌고 아무것도 나가지 않는다.
 - 엔드포인트가 alpha다. 실패하면(시간 초과·4xx/5xx) 글자 일치로 내려앉고 이유를 UI 아래 줄·CLI stderr에 적는다.
 
-## Stop Hook (scripts/ttym-claude-stop-hook.sh)
+## 에이전트 상태 (agent-state.ts · agent-tracker.ts) — 2026-12-12~
 
-Claude Code 턴 종료 시 발동 (Stop·StopFailure·SessionEnd). Codex는 scripts/ttym-codex-stop-hook.sh로 같은 일:
-1. 에이전트 상태 갱신 — `claudeActive` 해제, 백그라운드 작업·예약(`claudeInFlight`, agent sleep이 읽음)
-2. `POST /api/internal/sessions/:id/stop` — 진행 중인 await를 끝낸다. 훅 입력의 마지막 답·transcript 경로
-   (Codex는 turn id도)를 그대로 넘긴다
+창마다 순수 상태 기계 하나가 "이 창에서 무엇이 돌고 지금 무엇을 하나"를 정한다. 다른 곳은 이 답만 읽는다.
+설계·근거·불변식: docs/local/261212_agent-state.html, 명세 docs/spec/AgentPane.tla.
 
-## 에이전트 상태 (agent-states · CMD.AGENT push)
-
-`{ kind, active, sleep, waiting, interrupted }`. 훅이 먼저, Claude 상태 파일(`~/.claude/sessions/<pid>.json`)이 다음,
-화면은 둘 다 없을 때만. 규칙은 server/src/agent-hooks.ts, 3초 sweep은 server.ts waitingSweep.
-
-- **activity 훅** (scripts/ttym-claude-activity-hook.sh → `POST /api/internal/sessions/:id/hook {event,…}`):
-  UserPromptSubmit·PostToolUse·PostToolUseFailure·PermissionRequest·Notification·SubagentStop. 이벤트 이름은 payload에서 읽는다.
-- `active` = Claude는 **열린 턴**(`claudeTurnOpen`: UserPromptSubmit~Stop) + `agentActiveAt` 15분 안. SessionStart(띄움·/compact·/clear)는
-  claudeActive만 켜고 턴을 열지 않는다 — 그 뒤 Stop이 안 오기 때문. 도구 호출마다 agentActiveAt을 다시 찍어 긴 턴이 안 꺼진다.
-  멈춘 턴 판정(turnIsStale)은 턴 시작 시각 `claudeTurnAt` 기준.
-- `waiting` = 상태 파일 waiting(sweep) 또는 PermissionRequest가 연 `claudeWaiting`(bypass 칸 포함, 하위 에이전트면 agentId).
-  승인·거절·Esc는 훅이 없다 — 상태 파일이 waiting이 아닌 것으로 바뀌면 sweep이 닫는다.
-- `interrupted` = `{ at, reason: 'error'|'interrupted', message? }`. StopFailure(API 오류·연결 끊김) → error,
-  Stop 없이 끝난 턴(허락 거절·우리가 안 넣은 Esc, sweep이 찾음) → interrupted. 다음 프롬프트·정상 Stop이 지운다.
-  그 턴 안에 ttym이 Esc 키(입력 `\x1b` 하나)를 넣었으면 사람이 일부러 멈춘 것 — meta에 남기지 않고(쉼) await만
-  `reason: 'cancelled'`로 끝낸다(`Session.lastEscAt`). sweep은 상태 파일 idle이 2초(STOP_HOOK_GRACE_MS) 지난 뒤 meta를
-  다시 읽고서야 판정한다 — 정상 Stop 직후에 '멈춤'을 덮어쓰던 경쟁(agent-hooks.ts `staleTurnOutcome`).
-  그 턴의 await는 바로 `failed` + `interaction.interrupted`로 끝난다(시간 끝까지 기다리지 않음).
-- 에이전트 찾기(findAgentProcess)는 pane 프로세스 자신도 본다(`--cmd claude`). 그런 pane은 재우지 않는다(셸이 없다).
-- 상태 파일의 `shell`(2.1.3xx) = 쉼 + 백그라운드 셸 실행 중. 턴은 끝난 것, 재우지는 않는다.
-- 훅 목록이 바뀌면 `ttym agent install`을 다시 돌려야 settings.json에 들어간다.
+- **인스턴스 = 지금 도는 프로세스(pid).** 종류(claude·codex·agy)는 프로세스로만 정한다. pid가 바뀌거나 사라지면
+  그 인스턴스의 턴·대기·session id도 같이 버린다. 옛 meta 키(`*LastStartedAt`·`*Active`)는 종류를 정하지 않는다.
+- **수준 신호가 정답, 훅은 빨리 알기.** 1초마다(그리고 `~/.claude/sessions/<pid>.json`이 바뀌면 40ms 안에)
+  프로세스표·Claude 상태 기록·화면 조용함을 읽어 맞춘다. 훅이 빠지거나 늦거나 두 번 와도 다음 맞추기가 바로잡는다.
+  상태 기록보다 오래된 훅은 단계를 못 바꾼다(턴 결과만 받는다). 시간 제한 땜질(15분 TTL 등)은 없다.
+- **훅**: `scripts/ttym-agent-hook.sh claude|codex` 하나가 모든 사건을 `POST /api/internal/sessions/:id/event`로
+  보낸다 — 에이전트 pid(훅의 부모, 실측 2.1.346)와 prompt_id(턴 번호)를 붙여서. 서버가 꺼져 있으면
+  `/tmp/ttym-<uid>/hook-spool-<port>.jsonl`에 쌓고 서버가 5초마다·켜질 때 읽는다. 다른 pid의 사건은 버린다.
+  Codex 훅은 공유 app-server에서 돌아 pid를 안 보낸다(session id로 맞춘다). `ttym agent install`이 옛 스크립트 다섯 개를 바꾼다.
+- **단계**: booting → idle ⇄ running ⇄ waiting, compacting, unknown(신호 없음 30초). Claude booting→idle은 상태 기록 idle,
+  Codex는 1.5초 조용함. Esc = Interrupt 훅, API 오류 = StopFailure, /compact = PreCompact…PostCompact.
+  Stop 없이 상태 기록이 idle이 되면 2초 뒤 턴을 `lost`로 닫는다. 턴 결과(done·interrupted·error·ended·lost)는 단계가 아니라 lastTurn.
+- **보내기**(`send --submit`·await·웹 입력칸): booting이면 기다리고, waiting(권한·질문)이면 409로 거절(CLI 종료 1 "not sent"),
+  보낸 글은 그 글을 담은 UserPromptSubmit으로 확인한다(화면은 훅 없는 에이전트용 대비). 자는 창은 깨워서 넣는다.
+- **await**는 자기가 연 턴의 끝으로만 끝난다 — 턴 도중 보낸 await가 앞 턴의 답을 받던 문제(3e8cda5).
+- **읽는 곳**: `GET /api/agents`(AgentView 전체) · `/api/agent-states`·CMD.AGENT push(옛 필드 + `agent`·`lastTurn`) ·
+  `/api/sessions/:id/runtime`(`agent.phase`) · `ttym workspace info --json`(멤버마다 `agent`·`sleep`·`lastTurn`) · 웹은 `agentStatus()` 하나.
+- meta의 `claudeTurnOpen`·`claudeWaiting`·`claudeActive`·`claudeInterrupted`·`codexActive`는 상태 기계가 쓰는 **사본**이다(옛 클라이언트용).
+  훅이 직접 쓰지 않는다. `claudeSessionId`·`*LastSessionId`·`claudeInFlight`는 사실로 남긴다(resume·절전).
+- setMeta는 세션마다 줄 세운다(두 곳이 같이 쓰면 한쪽 키가 사라지던 문제).
 
 ## Agent Bus (server/src/agent-*)
 
