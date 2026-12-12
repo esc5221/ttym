@@ -178,15 +178,23 @@ export async function cmdWorkspace() {
     };
     const sessions = await fetchJson(port, '/api/sessions').catch(() => []);
     const sessionById = new Map((Array.isArray(sessions) ? sessions : []).map((session) => [session.id, session]));
-    result.members = result.members.map((member) => ({
-      ...member,
-      status: sessionById.get(member.sessionId)?.recovering ? 'recovering' : sessionById.get(member.sessionId)?.status ?? 'missing',
-      cmd: sessionById.get(member.sessionId)?.cmd ?? [],
-    }));
+    // The agent in each pane, from the server's state machine (GET /api/agents). Older servers: absent.
+    const agents = await fetchJson(port, '/api/agents').catch(() => null);
+    const agentById = new Map((Array.isArray(agents?.agents) ? agents.agents : []).map((a) => [a.pane, a]));
+    result.members = result.members.map((member) => {
+      const a = agentById.get(member.sessionId);
+      return {
+        ...member,
+        status: sessionById.get(member.sessionId)?.recovering ? 'recovering' : sessionById.get(member.sessionId)?.status ?? 'missing',
+        cmd: sessionById.get(member.sessionId)?.cmd ?? [],
+        ...(a ? { agent: a.agent ? { ...a.agent } : null, sleep: a.sleep ?? null, lastTurn: a.lastTurn ?? null } : {}),
+      };
+    });
     if (asJson) return printOutput(result, true);
     console.log(`${result.address} (${result.workspaceId})`);
     for (const member of result.members) {
-      console.log(`  - ${member.name}  %${member.sessionId}  [${member.status}] ${member.cmd.join(' ')}`);
+      const ag = member.agent ? ` ${member.agent.kind}:${member.sleep ? member.sleep.state : member.agent.phase}` : member.sleep ? ` ${member.sleep.state}` : '';
+      console.log(`  - ${member.name}  %${member.sessionId}  [${member.status}${ag}] ${member.cmd.join(' ')}`);
     }
     return;
   }

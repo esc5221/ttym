@@ -585,7 +585,7 @@ export async function cmdAgent() {
       }
       if (newId) {
         title = forkTitle;
-        await new Promise((r) => setTimeout(r, 1500)); // the input box is drawn a moment after SessionStart
+        // send waits while the agent boots (the server's state machine), so no fixed pause is needed here.
         await fetchPost(port, `/api/sessions/${session.id}/send`, { data: `/rename ${title}`, submit: 'cr' });
       }
     }

@@ -363,6 +363,10 @@ async function awaitResult(port: number, sessionId: number, interaction: any, ra
  */
 /** 에이전트(Claude Code·Codex)가 붙은 적 있는 세션인가 — 훅이 서버 meta에 그 세션 id를 남긴다. */
 async function isAgentSession(port: number, sessionId: number): Promise<boolean> {
+  // What runs there now (the server's state machine) — an id once left in meta said "agent" about a plain shell.
+  const rt = await fetchJson(port, `/api/sessions/${sessionId}/runtime`).catch(() => null);
+  if (rt?.agent?.kind) return true;
+  // none running now: an asleep agent still is one (its conversation id stays in meta); a plain shell has none live
   const meta = await fetchJson(port, `/api/sessions/${sessionId}/meta`).catch(() => null);
   return Boolean(meta && (meta.claudeSessionId || meta.claudeLastSessionId || meta.codexSessionId || meta.codexLastSessionId));
 }
