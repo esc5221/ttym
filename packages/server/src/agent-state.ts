@@ -233,6 +233,9 @@ function onHook(s: PaneState, e: HookEv): PaneState {
   }
   if (!i) return s;
   if (i.kind !== e.kind && i.source !== 'hook') return s;
+  // No pid to tell who said it (Codex runs hooks from a shared app-server whose environment names the first pane):
+  // an event about another conversation than this instance's is another pane's. A SessionStart may still name a new one.
+  if (e.pid === undefined && i.sessionId && e.sessionId && e.sessionId !== i.sessionId && e.name !== 'SessionStart') return s;
   // A hook older than the last status record arrived late (hooks race each other and the record). The record is
   // newer and wins the phase; a late hook may still name how the open turn ended, nothing else.
   if (i.statusAt !== undefined && e.at < i.statusAt) {

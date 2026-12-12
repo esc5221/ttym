@@ -1992,6 +1992,7 @@ export async function createServer(port: number): Promise<TtymServer> {
       void projectLegacy(v, prev);
     },
     onTurnEnd: (id, end) => settleTurn(id, end, pendingReports.get(id)),
+    throttle: () => throttleEvery(pressure.level),
     log,
   });
 

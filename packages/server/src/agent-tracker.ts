@@ -18,6 +18,8 @@ export interface TrackerDeps {
   findAgent(shellPid: number): Promise<{ pid: number; kind: AgentKind } | null>;
   sleepOf(id: number): SleepView | null;
   onChange(view: AgentView, prev: AgentView | null): void;
+  /** Under memory pressure: run the level pass only every Nth tick (pressure.ts throttleEvery, as the old sweep did). */
+  throttle?(): number;
   /** Turn ends: await settles on these (the event carries the turn it closed). */
   onTurnEnd?(id: number, ev: { turnId: string | null; startedAt: number | null; outcome: string; hook: HookEv | null }): void;
   now?(): number;
@@ -59,7 +61,9 @@ export class AgentTracker {
   private now() { return this.deps.now?.() ?? Date.now(); }
 
   start(intervalMs = 1000) {
-    this.timer = setInterval(() => { void this.reconcile(); }, intervalMs);
+    let tick = 0;
+    this.timer = setInterval(() => { if (tick++ % Math.max(1, this.deps.throttle?.() ?? 1) === 0) void this.reconcile(); }, intervalMs);
+    this.timer.unref?.();
     try {
       // Claude rewrites sessions/<pid>.json on every status change: read it within ~50 ms instead of waiting a tick.
       this.watcher = watch(resolve(this.home, 'sessions'), () => {

@@ -332,3 +332,17 @@ describe('agent state machine — level readings carry the conversation id', () 
     expect(s.instance?.turn).toBeUndefined();
   });
 });
+
+describe('agent state machine — Codex hooks without a pid', () => {
+  it("another conversation's event (another pane's, via the shared app-server) changes nothing", () => {
+    let s = reduce(EMPTY, { type: 'proc', at: 1, found: { pid: 9, kind: 'codex' } });
+    s = reduce(s, { type: 'hook', at: 2, kind: 'codex', name: 'SessionStart', sessionId: 'mine' });
+    s = reduce(s, { type: 'hook', at: 3, kind: 'codex', name: 'UserPromptSubmit', sessionId: 'mine', turnId: 't1' });
+    const before = s;
+    s = reduce(s, { type: 'hook', at: 4, kind: 'codex', name: 'Stop', sessionId: 'theirs', turnId: 'x' });
+    expect(s).toEqual(before);
+    s = reduce(s, { type: 'hook', at: 5, kind: 'codex', name: 'Stop', sessionId: 'mine', turnId: 't1' });
+    expect(s.instance?.phase).toBe('idle');
+    expect(s.lastTurn).toMatchObject({ id: 't1', outcome: 'done' });
+  });
+});
