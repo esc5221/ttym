@@ -16,7 +16,7 @@ import { routeToHash } from './route.js';
  * 대신 떠 있는 동안 1초마다 다시 읽는다.
  */
 
-const ROWS = 12;
+const ROWS = 24;
 const WIDTH = 640;
 const SHOW_DELAY_MS = 300;
 const HIDE_DELAY_MS = 200;
