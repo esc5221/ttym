@@ -42,10 +42,20 @@ no    you just want a command's output      → run it in your shell
 
 ## Spawning an agent
 
+Start a plain shell first, then type the agent into it. Do not pass the agent as
+the pane's command (`-- claude …`, `--cmd claude …`).
+
 ```sh
-ttym new <name> --cwd <dir> --size 170x50 -- <agent>          # new workspace
-ttym split <ws:name> <new> --cwd <dir> --size 170x50 -- <agent>  # beside an existing one
+ttym new <name> --cwd <dir> --size 170x50                       # new workspace, shell only
+ttym split <ws:name> <new> --cwd <dir> --size 170x50              # beside an existing one
+ttym send <addr> --submit -- "claude --dangerously-skip-permissions"   # then start the agent in it
 ```
+
+A pane started straight on `claude` skips the login shell, so it misses the
+PATH shims and account setup the user's shell loads; on 2026-11-17 it came up
+"Not logged in" on API billing. Typed into a shell, the same command starts
+logged in, and when the agent exits the pane drops back to a shell instead of
+dying. The same goes for codex and other agents.
 
 Always pass `--cwd`. The agent inherits it, and an agent in the wrong directory
 reads the wrong repository. Pass `--size` too when the target is a TUI agent —
@@ -71,6 +81,20 @@ ttym await <addr> --timeout <ms> -- "the whole task, in one prompt"
 prompt as a complete brief — the agent cannot ask you a follow-up question while
 you are blocked on it. Say what to build, where the relevant files are, and what
 "done" means.
+
+Before sending, read `ttym screen <addr>` and confirm the agent's own input box
+is showing (for claude, the `❯` prompt between two rules). If the pane shows a
+shell prompt instead, the agent has exited and your prompt would run line by
+line as shell commands; on 2026-11-17 a brief went into zsh this way. Start the
+agent first (see above), then send.
+
+A long or multi-line prompt can land in claude's input box as pasted text and
+stay there unsubmitted. Right after sending, read the screen: a running turn
+shows `esc to interrupt`; if the text is still sitting in the box, send Enter
+as a carriage return, `ttym send <addr> -- $'\r'` (`$'\n'` does not submit),
+and read the screen again. Check at once instead of sleeping first: a fixed
+wait before the first look only delays finding out the prompt never left the
+box.
 
 Set `--timeout` to what the work deserves, not to a safe-looking number. Forty
 minutes is `2400000`. A timeout that fires early does not stop the agent; it
